@@ -505,6 +505,9 @@ struct HealthState {
     identities: BTreeMap<String, NodeIdentity>,
     ranking: Vec<RankedNode>,
     ranked_run: Option<(u32, chrono::DateTime<chrono::Utc>)>,
+    // A generation/explicit restore already chose for this exact core and
+    // revision. Don't undo it with the ordinary first-tick reselection.
+    screened_run: Option<(Uuid, Uuid, crate::node_selection::RunningIdentity)>,
     ranked_poll: bool,
     last_ranked_sweep: Option<Instant>,
     last_ranked_confirmation: Option<Instant>,
@@ -681,6 +684,28 @@ impl Observation {
     }
 }
 impl StabilityManager {
+    pub(crate) fn permits_screened_node(&self, profile: Uuid, revision: Uuid, name: &str) -> bool {
+        self.inner.lock().is_ok_and(|s| {
+            s.profile != Some(profile)
+                || s.revision != Some(revision)
+                || s.nodes.get(name).is_none_or(|n| {
+                    n.cooldown_until <= now() && (n.cooldown_until == 0 || n.recovery_passes >= 3)
+                })
+        })
+    }
+
+    pub(crate) fn confirm_screened_outlet(
+        &self,
+        profile: Uuid,
+        revision: Uuid,
+        run: crate::node_selection::RunningIdentity,
+    ) {
+        if let Ok(mut s) = self.inner.lock() {
+            s.screened_run = Some((profile, revision, run));
+            s.reselect = false;
+            s.epoch += 1;
+        }
+    }
     pub fn invalidate_observations(&self) {
         if let Ok(mut s) = self.inner.lock() {
             s.epoch += 1;
@@ -966,10 +991,8 @@ impl StabilityManager {
                 return Ok(());
             }
             let live = api.proxies().await?;
-            let valid = live["proxies"][GROUP]["type"] == "Selector"
-                && crate::node_metadata::eligible(&node)
-                && policy.selected_nodes.iter().any(|n| n.name == node)
-                && crate::node_selection::validate_choice(&live["proxies"][GROUP], &node).is_ok();
+            let valid =
+                crate::node_selection::valid_manual_pin(&live["proxies"][GROUP], policy, &node);
             if valid && live["proxies"][GROUP]["now"].as_str() != Some(&node) {
                 api.select_proxy(GROUP, &node).await?;
             }
@@ -1264,7 +1287,12 @@ impl StabilityManager {
                 {
                     verified.retain(|name| s.independent_servers(name, &current));
                 }
-                let initial_choice = s.ranked_run != run && verified.contains(&current);
+                let just_applied = active
+                    .zip(revision)
+                    .zip(run)
+                    .is_some_and(|((p, v), r)| s.screened_run == Some((p, v, r)));
+                let initial_choice =
+                    !just_applied && s.ranked_run != run && verified.contains(&current);
                 let reselect = s.reselect || initial_choice;
                 let candidate = if reselect || verified_fault || !current_eligible {
                     choose_ranked(&s.nodes, &s.ranking, &current, reselect, time, &verified)

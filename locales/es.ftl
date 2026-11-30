@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = Reglas de búsqueda
 ui-ff5483eaf05db2 = OpenAI preparación para desastres automáticos discapacitados
 ui-ffd93f2395a8b6 = Reglas de metadatos invalidados
 ui-fff85cb974804c = { $p1 } Nodos candidatos { $p2 } { $p3 } / { $p4 }
+
+ui-ai-pin-paused = Nuevas conexiones a OpenAI en pausa
+ui-ai-pin-detail = El nodo fijado «{ $node }» ya no cumple los requisitos del grupo. Serylane no ha cambiado la salida.
+ui-ai-pin-choose = Elegir otro nodo
+ui-ai-auto-waiting = Selección automática activada. Esperando un nodo disponible.
+ui-ai-screen-rule = Tras cada evaluación completa, el modo automático usa el nodo apto mejor clasificado. Los nodos fijados manualmente no cambian.
+ui-ai-outlet-confirmed = Salida recomendada verificada
+ui-ai-outlet-manual = Selección manual conservada
+ui-ai-outlet-saved = Resultados guardados
+ui-ai-outlet-waiting = Esperando un nodo disponible
+ui-ai-outlet-unverified = Salida real pendiente de verificación
+ui-ai-screen-result = { $name }: { $detail } · { $outlet }

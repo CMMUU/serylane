@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = Search rules
 ui-ff5483eaf05db2 = OpenAI automatic disaster preparedness disabled
 ui-ffd93f2395a8b6 = Rule metadata invalid
 ui-fff85cb974804c = { $p1 } Candidate Nodes { $p2 } { $p3 } / { $p4 }
+
+ui-ai-pin-paused = New OpenAI connections are paused
+ui-ai-pin-detail = Your pinned node “{ $node }” no longer qualifies for this group. Serylane has not switched exits.
+ui-ai-pin-choose = Choose another node
+ui-ai-auto-waiting = Automatic selection is on. Waiting for an available node.
+ui-ai-screen-rule = After a full screening, automatic mode uses the highest-ranked eligible node. Manual pins stay unchanged.
+ui-ai-outlet-confirmed = Recommended exit verified
+ui-ai-outlet-manual = Manual pin retained
+ui-ai-outlet-saved = Screening results saved
+ui-ai-outlet-waiting = Waiting for an available node
+ui-ai-outlet-unverified = Actual exit not yet verified
+ui-ai-screen-result = { $name }: { $detail } · { $outlet }

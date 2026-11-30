@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = 검색 규칙
 ui-ff5483eaf05db2 = OpenAI 자동 재난 대비
 ui-ffd93f2395a8b6 = 규칙 메타데이터는 유효하지 않습니다
 ui-fff85cb974804c = { $p1 } 후보자 노드 { $p2 } { $p3 } / { $p4 }
+
+ui-ai-pin-paused = OpenAI 새 연결이 일시 중지됨
+ui-ai-pin-detail = 고정한 노드 ‘{ $node }’이 더 이상 이 그룹의 조건을 충족하지 않습니다. Serylane은 출구를 변경하지 않았습니다.
+ui-ai-pin-choose = 다른 노드 선택
+ui-ai-auto-waiting = 자동 선택이 켜졌습니다. 사용 가능한 노드를 기다리는 중입니다.
+ui-ai-screen-rule = 전체 선별이 끝나면 자동 모드는 조건을 충족하는 1위 노드를 사용합니다. 수동 고정은 유지됩니다.
+ui-ai-outlet-confirmed = 이번 추천 출구 확인됨
+ui-ai-outlet-manual = 수동 고정 유지됨
+ui-ai-outlet-saved = 선별 결과 저장됨
+ui-ai-outlet-waiting = 사용 가능한 노드를 기다리는 중
+ui-ai-outlet-unverified = 실제 출구 확인 대기 중
+ui-ai-screen-result = { $name }: { $detail } · { $outlet }

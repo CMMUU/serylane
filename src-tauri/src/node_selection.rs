@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use crate::mihomo_api::{MihomoApiClient, ProxyWriteState};
+use crate::models::{OpenAiPolicy, RoutingMode};
 use crate::openai_stability::{StabilityManager, GROUP};
 use crate::runtime::MihomoRuntime;
 use crate::storage::AppStorage;
@@ -11,7 +12,148 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 const GROUP_READ_BUDGET: Duration = Duration::from_millis(1500);
-type RunningIdentity = (u32, DateTime<Utc>);
+pub(crate) type RunningIdentity = (u32, DateTime<Utc>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoOutlet {
+    Confirmed,
+    Manual,
+    Saved,
+    Waiting,
+    Unverified,
+}
+
+pub(crate) fn valid_manual_pin(group: &Value, policy: &OpenAiPolicy, node: &str) -> bool {
+    group["type"] == "Selector"
+        && crate::node_metadata::eligible(node)
+        && policy.selected_nodes.iter().any(|n| n.name == node)
+        && validate_choice(group, node).is_ok()
+}
+
+// Only a fresh controller read can establish a pause. A missing group,
+// a single failed probe or an automatic REJECT is not a failed manual pin.
+fn paused_manual_pin<'a>(
+    group: &Value,
+    policy: &OpenAiPolicy,
+    pin: Option<&'a str>,
+) -> Option<&'a str> {
+    pin.filter(|name| {
+        crate::openai_stability::manages(policy)
+            && group["type"] == "Selector"
+            && group["now"] == "REJECT"
+            && group["all"].is_array()
+            && !valid_manual_pin(group, policy, name)
+    })
+}
+
+// Called only by a completed full screening or explicit "restore auto".
+// This is deliberately NOT select(): selecting a default must never save a pin.
+async fn apply_first_with<'a>(
+    api: &MihomoApiClient,
+    ordered: impl Iterator<Item = &'a str>,
+    mut current_scope: impl FnMut() -> bool,
+) -> AppResult<(AutoOutlet, Option<Value>)> {
+    if !current_scope() {
+        return Ok((AutoOutlet::Saved, None));
+    }
+    let group = api.proxy_group(GROUP, GROUP_READ_BUDGET).await?;
+    if !current_scope()
+        || group["type"] != "Selector"
+        || group_field(&group, "now").is_none()
+        || !group["all"].is_array()
+    {
+        return Ok((AutoOutlet::Unverified, None));
+    }
+    let Some(first) = ordered
+        .filter(|n| *n != "REJECT")
+        .find(|n| validate_choice(&group, n).is_ok())
+    else {
+        return Ok((AutoOutlet::Waiting, Some(group)));
+    };
+    if group_field(&group, "now") == Some(first) {
+        return Ok((AutoOutlet::Confirmed, Some(group)));
+    }
+    if !current_scope() {
+        return Ok((AutoOutlet::Saved, None));
+    }
+    // At most one PUT. Even when the reply is lost the next operation is a GET.
+    let _write = tokio::time::timeout(
+        GROUP_READ_BUDGET,
+        api.write_proxy_choice(GROUP, Some(first)),
+    )
+    .await;
+    if !current_scope() {
+        return Ok((AutoOutlet::Unverified, None));
+    }
+    let observed = api.proxy_group(GROUP, GROUP_READ_BUDGET).await?;
+    if !current_scope() || !verified_group_shape(&observed, &group) {
+        return Ok((AutoOutlet::Unverified, None));
+    }
+    let state = if group_field(&observed, "now") == Some(first)
+        && validate_choice(&observed, first).is_ok()
+    {
+        AutoOutlet::Confirmed
+    } else {
+        AutoOutlet::Unverified
+    };
+    Ok((state, Some(observed)))
+}
+
+/// Caller holds the configuration mutation permit. Recheck the running core,
+/// profile, mode and user intent before issuing any controller mutation.
+pub(crate) async fn apply_screened_first(
+    app: &AppHandle,
+    storage: &AppStorage,
+    profile_id: Uuid,
+    revision: Uuid,
+    run: RunningIdentity,
+    mode_revision: Uuid,
+    evidence_revision: Uuid,
+) -> AppResult<(AutoOutlet, Option<Value>)> {
+    let profile = storage.load_profile(profile_id)?;
+    if profile.routing_mode != RoutingMode::Rule
+        || !crate::openai_stability::manages(&profile.openai_policy)
+    {
+        return Ok((AutoOutlet::Saved, None));
+    }
+    if storage.openai_manual_node(profile_id)?.is_some() {
+        return Ok((AutoOutlet::Manual, None));
+    }
+    let settings = storage.settings()?;
+    let api = MihomoApiClient::for_node_selection(&settings)?;
+    let costs = storage
+        .openai_costs(profile_id)?
+        .resolve(&storage.load_revision_source(profile_id, revision)?)?;
+    let manager = app.state::<StabilityManager>();
+    let order = profile
+        .openai_policy
+        .selected_nodes
+        .iter()
+        .map(|n| n.name.as_str())
+        .filter(|name| {
+            crate::node_metadata::eligible(name)
+                && costs.allowed(name)
+                && manager.permits_screened_node(profile_id, evidence_revision, name)
+        });
+    let result = apply_first_with(&api, order, || {
+        scope_current(app, storage, profile_id, revision, run).unwrap_or(false)
+            && storage.settings().is_ok_and(|s| {
+                s.proxy_mode_revision == mode_revision
+                    && crate::manual_outbound::require_proxy_mode(&s).is_ok()
+                    && s.controller_port == settings.controller_port
+                    && s.controller_secret == settings.controller_secret
+            })
+            && storage
+                .openai_manual_node(profile_id)
+                .is_ok_and(|pin| pin.is_none())
+    })
+    .await?;
+    if result.0 == AutoOutlet::Confirmed {
+        manager.confirm_screened_outlet(profile_id, revision, run);
+    }
+    Ok(result)
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,12 +303,22 @@ pub async fn proxies(app: &AppHandle) -> AppResult<Value> {
                 }
             }
         }
+        let pin = storage.openai_manual_node(id)?;
+        let profile = storage.load_profile(id)?;
+        let paused = (profile.active_revision_id == state.active_revision_id
+            && profile.routing_mode == RoutingMode::Rule)
+            .then(|| {
+                paused_manual_pin(
+                    &payload["proxies"][GROUP],
+                    &profile.openai_policy,
+                    pin.as_deref(),
+                )
+            })
+            .flatten();
         if let Some(group) = payload["proxies"][GROUP].as_object_mut() {
             if group.get("type").and_then(Value::as_str) == Some("Selector") {
-                group.insert(
-                    "manualNode".into(),
-                    serde_json::to_value(storage.openai_manual_node(id)?).unwrap_or(Value::Null),
-                );
+                group.insert("pausedManualNode".into(), serde_json::json!(paused));
+                group.insert("manualNode".into(), serde_json::json!(pin));
             }
         }
         let snapshot = app.state::<StabilityManager>().snapshot();
@@ -294,7 +446,27 @@ pub(crate) async fn select(
 
     // A timeout or transport error does not show whether the core received
     // the request. In both cases inspect only this group once, never PUT again.
-    let observed = if scope_current(app, &storage, id, revision, runtime).unwrap_or(false) {
+    let restoring_managed = node.is_none() && managed;
+    let managed_restore = if restoring_managed {
+        Some(
+            apply_screened_first(
+                app,
+                &storage,
+                id,
+                revision,
+                runtime,
+                mode_revision,
+                revision,
+            )
+            .await
+            .unwrap_or((AutoOutlet::Unverified, None)),
+        )
+    } else {
+        None
+    };
+    let observed = if let Some((_, view)) = &managed_restore {
+        view.clone()
+    } else if scope_current(app, &storage, id, revision, runtime).unwrap_or(false) {
         api.proxy_group(group, GROUP_READ_BUDGET)
             .await
             .ok()
@@ -327,8 +499,12 @@ pub(crate) async fn select(
     if group == GROUP {
         let manager = app.state::<StabilityManager>();
         manager.invalidate_observations();
-        if node.is_none() && managed {
-            manager.resume_ranked_selection();
+        if let Some((outlet, _)) = managed_restore {
+            if outlet == AutoOutlet::Waiting {
+                manager.resume_ranked_selection();
+            } else {
+                manager.schedule_check();
+            }
         }
     }
     Ok(SelectionReceipt::new(
@@ -345,6 +521,121 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn paused_means_confirmed_reject_of_an_invalid_pin_only() {
+        let policy: OpenAiPolicy = serde_json::from_value(json!({"enabled":true,
+            "benchmarkVersion":2, "selectedNodes":[{"name":"JP sample", "latencyMs":100,
+            "jitterMs":5,"score":90,"checkedAt":"2026-10-10T00:00:00Z"}]}))
+        .unwrap();
+        let blocked = json!({"type":"Selector","now":"REJECT","all":["JP sample","REJECT"]});
+        assert_eq!(
+            paused_manual_pin(&blocked, &policy, Some("JP old")),
+            Some("JP old")
+        );
+        assert_eq!(
+            paused_manual_pin(&blocked, &policy, Some("JP sample")),
+            None
+        );
+        assert_eq!(paused_manual_pin(&blocked, &policy, None), None);
+        for group in [
+            json!({"type":"Selector","now":"JP sample","all":["JP sample"]}),
+            json!({"type":"Selector","now":"REJECT"}),
+            json!({"type":"Fallback","now":"REJECT","all":["REJECT"]}),
+            Value::Null,
+        ] {
+            assert_eq!(paused_manual_pin(&group, &policy, Some("JP old")), None);
+        }
+    }
+
+    // Isolated controller; no installed core, real subscription or system proxy.
+    #[tokio::test]
+    async fn full_screen_selects_first_once_reads_back_and_never_overwrites_a_late_pin() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::{body::Bytes, server::conn::http1, service::service_fn, Request, Response};
+        use hyper_util::rt::TokioIo;
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = MihomoApiClient::for_node_selection(&crate::models::AppSettings {
+            controller_port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        })
+        .unwrap();
+        let active = Arc::new(Mutex::new(String::from("A")));
+        let writes = Arc::new(AtomicUsize::new(0));
+        let accept_without_apply = Arc::new(AtomicBool::new(false));
+        let fixture = {
+            let (active, writes, ignore) =
+                (active.clone(), writes.clone(), accept_without_apply.clone());
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let (active, writes, ignore) = (active.clone(), writes.clone(), ignore.clone());
+                    tokio::spawn(async move {
+                        let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let (active, writes, ignore) =
+                                (active.clone(), writes.clone(), ignore.clone());
+                            async move {
+                                assert!(req.uri().path().starts_with("/proxies/"));
+                                let body = match *req.method() {
+                                    hyper::Method::GET => json!({"type":"Selector","all":["A","B","C","REJECT"],"now":*active.lock().unwrap()}).to_string(),
+                                    hyper::Method::PUT => {
+                                        let body=req.into_body().collect().await.unwrap().to_bytes();
+                                        let value: Value=serde_json::from_slice(&body).unwrap();
+                                        writes.fetch_add(1,Ordering::SeqCst);
+                                        if !ignore.load(Ordering::SeqCst) { *active.lock().unwrap()=value["name"].as_str().unwrap().into(); }
+                                        "{}".into()
+                                    },
+                                    _ => panic!("unexpected controller method"),
+                                };
+                                Ok::<_, std::convert::Infallible>(Response::new(Full::new(
+                                    Bytes::from(body),
+                                )))
+                            }
+                        });
+                        let _ = http1::Builder::new()
+                            .serve_connection(TokioIo::new(socket), service)
+                            .await;
+                    });
+                }
+            })
+        };
+        let run = |names: Vec<&'static str>| apply_first_with(&api, names.into_iter(), || true);
+        assert_eq!(
+            run(vec!["missing", "B", "A"]).await.unwrap().0,
+            AutoOutlet::Confirmed
+        );
+        assert_eq!(active.lock().unwrap().as_str(), "B");
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(run(vec!["B"]).await.unwrap().0, AutoOutlet::Confirmed);
+        assert_eq!(
+            run(vec!["REJECT", "not in group"]).await.unwrap().0,
+            AutoOutlet::Waiting
+        );
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        *active.lock().unwrap() = "C".into(); // user intent changed after initial read
+        let mut checks = 0;
+        assert_eq!(
+            apply_first_with(&api, ["B"].into_iter(), || {
+                checks += 1;
+                checks < 3
+            })
+            .await
+            .unwrap()
+            .0,
+            AutoOutlet::Saved
+        );
+        assert_eq!(active.lock().unwrap().as_str(), "C");
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        accept_without_apply.store(true, Ordering::SeqCst);
+        let (status, seen) = run(vec!["B"]).await.unwrap();
+        assert_eq!(status, AutoOutlet::Unverified);
+        assert_eq!(seen.unwrap()["now"], "C");
+        assert_eq!(writes.load(Ordering::SeqCst), 2); // HTTP 200 was not retried or called success
+        fixture.abort();
+    }
+
+    #[test]
     fn only_supported_groups_and_current_members_are_selectable() {
         for kind in ["Selector", "Fallback", "URLTest"] {
             let group = json!({"type":kind,"all":["东京 / A", "DIRECT"]});
@@ -355,6 +646,78 @@ mod tests {
             assert!(validate_choice(&json!({"type":kind,"all":["A"]}), "A").is_err());
         }
         assert!(validate_choice(&Value::Null, "A").is_err());
+    }
+
+    #[tokio::test]
+    async fn bundled_mihomo_switches_first_and_recovers_a_rejected_group_in_isolation() {
+        let Some(binary) = std::env::var_os("MIHOMO_TEST_BINARY") else {
+            return;
+        };
+        use std::{
+            fs,
+            process::{Child, Command, Stdio},
+        };
+        struct ChildGuard(Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        // No OS proxy, TUN, DNS listener, subscription or upstream. Only a
+        // private loopback controller in a fresh directory with synthetic exits.
+        let config = temp.path().join("config.yaml");
+        fs::write(&config,format!("mode: rule\nallow-lan: false\nmixed-port: 0\nexternal-controller: 127.0.0.1:{port}\nsecret: isolated-test\ntun: {{enable: false}}\ndns: {{enable: false}}\nproxies:\n  - {{name: JP-A, type: direct}}\n  - {{name: JP-B, type: direct}}\nproxy-groups:\n  - name: '{GROUP}'\n    type: select\n    proxies: [REJECT, JP-A, JP-B]\nrules: ['MATCH,DIRECT']\n")).unwrap();
+        let _child = ChildGuard(
+            Command::new(binary)
+                .arg("-d")
+                .arg(temp.path())
+                .arg("-f")
+                .arg(&config)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let api = MihomoApiClient::for_node_selection(&crate::models::AppSettings {
+            controller_port: port,
+            controller_secret: "isolated-test".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if let Ok(g) = api.proxy_group(GROUP, GROUP_READ_BUDGET).await {
+                    assert_eq!(g["now"], "REJECT");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // "Restore auto" from REJECT; subsequent complete screening promotes B
+        // despite A still being a valid group member. No pinned intent is written.
+        for (first, second) in [("JP-A", "JP-B"), ("JP-B", "JP-A")] {
+            assert_eq!(
+                apply_first_with(&api, [first, second].into_iter(), || true)
+                    .await
+                    .unwrap()
+                    .0,
+                AutoOutlet::Confirmed
+            );
+            assert_eq!(
+                api.proxy_group(GROUP, GROUP_READ_BUDGET).await.unwrap()["now"],
+                first
+            );
+        }
     }
 
     #[test]

@@ -39,6 +39,8 @@ Atualize um cartão ou todas as assinaturas. Uso e configuração são atualizad
 
 Os modos são mutuamente exclusivos. Selecione um nó de um grupo e meça a latência, ou use o proxy de IA com 1 a 10 nós qualificados. Um único nó não tem reserva. Aplique o nó e aguarde a confirmação ou restaure a seleção automática. A troca só afeta novas conexões.
 
+A partir da v0.7.52, após cada triagem completa bem-sucedida, o modo automático usa o nó qualificado mais bem classificado para as novas conexões. As verificações de rotina mantêm uma saída saudável. A triagem não substitui um nó fixado manualmente. Se o nó deixar de atender aos critérios e o núcleo confirmar que está rejeitando novas conexões do grupo, o proxy de IA mostra um aviso de pausa. Escolha outro nó ou restaure a seleção automática. Se não houver nó qualificado, a página indicará que está aguardando.
+
 ## Ferramentas de IA, domínios e Codex
 <!-- anchor: ai-tools -->
 

@@ -39,6 +39,8 @@ Refresh an individual card or all subscriptions. Usage and profiles refresh sepa
 
 These selection modes are mutually exclusive. Select a node from a subscription policy group or run a latency test. AI Proxy accepts 1–10 qualifying nodes; a single node has no backup. After choosing manually, click Apply Node and wait for the applied state. Choose Resume Automatic to restore automatic selection. A new node applies to future connections, not a model stream already interrupted.
 
+Starting in v0.7.52, each successful full screening selects the highest-ranked eligible node for new connections in automatic mode. Routine health checks keep a healthy exit. Screening never overrides a manual pin. If the pinned node no longer qualifies and the core confirms that it is rejecting this group’s new connections, AI Proxy shows a pause notice. Choose **Choose another node** to pin a replacement or **Restore Auto** to resume automatic selection. If no node qualifies, the page shows a waiting state.
+
 ## AI tools, domain routing, and Codex
 <!-- anchor: ai-tools -->
 

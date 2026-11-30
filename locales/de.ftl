@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = Suchregeln
 ui-ff5483eaf05db2 = OpenAI automatische Katastrophenvorsorge deaktiviert
 ui-ffd93f2395a8b6 = Regel-Metadaten ungültig
 ui-fff85cb974804c = { $p1 } Kandidaten-Knoten { $p2 } { $p3 } / { $p4 }
+
+ui-ai-pin-paused = Neue OpenAI-Verbindungen sind pausiert
+ui-ai-pin-detail = Der festgelegte Knoten „{ $node }“ erfüllt die Gruppenbedingungen nicht mehr. Serylane hat den Ausgang nicht gewechselt.
+ui-ai-pin-choose = Anderen Knoten wählen
+ui-ai-auto-waiting = Automatische Auswahl aktiv. Ein verfügbarer Knoten wird gesucht.
+ui-ai-screen-rule = Nach einer vollständigen Prüfung nutzt der Automatikmodus den bestplatzierten geeigneten Knoten. Manuell festgelegte Knoten bleiben unverändert.
+ui-ai-outlet-confirmed = Empfohlener Ausgang bestätigt
+ui-ai-outlet-manual = Manuelle Auswahl beibehalten
+ui-ai-outlet-saved = Prüfergebnisse gespeichert
+ui-ai-outlet-waiting = Warten auf einen verfügbaren Knoten
+ui-ai-outlet-unverified = Tatsächlicher Ausgang noch nicht bestätigt
+ui-ai-screen-result = { $name }: { $detail } · { $outlet }

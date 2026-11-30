@@ -5,7 +5,7 @@ import ts from "typescript";
 import vm from "node:vm";
 const source = readFileSync(new URL("../src/node-selection.ts", import.meta.url), "utf8");
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } }).outputText;
-const { generalGroups, resolvedNode, nodeSelectionMarkup, currentNodeMarkup, canRestoreAuto, openAiRecommendations, openAiRecommendationMarkup, aiNodeBlockReason, isConfirmedAiChoice, OPENAI_GROUP } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
+const { aiRecoveryMarkup, pausedManualNode, generalGroups, resolvedNode, nodeSelectionMarkup, currentNodeMarkup, canRestoreAuto, openAiRecommendations, openAiRecommendationMarkup, aiNodeBlockReason, isConfirmedAiChoice, OPENAI_GROUP } = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
 const map = { PROXY: { type: "Selector", now: "AUTO", all: ["AUTO", "B"] }, AUTO: { type: "URLTest", now: "B", all: ["B"] }, B: { type: "Trojan", trafficMultiplier: 1 }, GLOBAL: { type: "Selector", now: "PROXY", all: ["PROXY"] }, [OPENAI_GROUP]: { type: "Selector", now: "B", all: ["B"] } };
 test("ordinary selection is independent of OpenAI, direct and global are explicit", () => {
   assert.deepEqual(generalGroups(map, "rule"), ["PROXY", "AUTO"]);
@@ -156,7 +156,7 @@ function controllerFixture(names) {
     manualModeSwitching: false, nodeSelectionBusy: false, nodeSelectionPending: null, aiNodeDraft: null,
     runtimeActionInFlight: false, networkModeSwitching: false, settingsSaving: false,
     proxySelectionReadRevision: 0, proxyReadSequence: 0, runtimeMutationRevision: 0, viewNavigationRevision: 0,
-    overviewNodeDetails: {}, proxyReadError: "", OPENAI_GROUP_NAME: OPENAI_GROUP, aiNodeBlockReason, isConfirmedAiChoice,
+    overviewNodeDetails: {}, proxyReadError: "", OPENAI_GROUP_NAME: OPENAI_GROUP, pausedManualNode, aiNodeBlockReason, isConfirmedAiChoice,
     confirmAction: async ({ title }) => { calls.push(["confirm", title]); return true; },
     openNodeDetails: async group => { calls.push(["details", group]); },
     api: {
@@ -421,4 +421,29 @@ test("mismatched node snapshot context clears stale details and exposes the read
   await c.performProxyRead(true, c.pageContext());
   assert.equal(c.store.proxies, null); assert.match(c.proxyReadError, /不一致/);
   assert.equal(Object.keys(c.overviewNodeDetails).length, 0);
+});
+
+test("manual pause notice is tied to verified intent and core, not probe health", () => {
+  const g = { type: "Selector", all: ["B","REJECT"], now: "REJECT", manualNode: "A<&", pausedManualNode: "A<&" };
+  assert.equal(pausedManualNode(g), "A<&");
+  const html=aiRecoveryMarkup(g,true,false,false);
+  assert.match(html,/OpenAI 新连接已暂停/); assert.match(html,/A&lt;&amp;/);
+  assert.match(html,/data-ai-choose-replacement[^>]*>.*选择其他节点/);
+  assert.match(html,/data-node-auto=[^>]+>.*恢复自动/);
+  assert.match(aiRecoveryMarkup(g,false,false,false),/data-ai-choose-replacement disabled/);
+  assert.doesNotMatch(nodeSelectionMarkup(OPENAI_GROUP,g,false),/data-node-auto=/);
+  for(const changed of [{now:"A"}, {type:"Fallback"}, {pausedManualNode:null}, {aiChoiceUnverified:true}, {manualNode:"other"}]) {
+    assert.doesNotMatch(aiRecoveryMarkup({...g,...changed},true,false,false),/OpenAI 新连接已暂停/);
+  }
+  assert.match(aiRecoveryMarkup({...g,manualNode:null},true,false,false),/正在等待可用节点/);
+  assert.equal(aiRecoveryMarkup(undefined,false,false,false),"");
+});
+test("restore from a confirmed pause clears once and does not report recovery from REJECT",async()=>{
+  const {context:c,calls}=controllerFixture(["changeNode"]);
+  Object.assign(c.store.proxies.proxies[OPENAI_GROUP],{manualNode:"gone",pausedManualNode:"gone",now:"REJECT"});
+  c.api.clearProxySelection=async()=>{calls.push(["auto"]);return receipt({group:OPENAI_GROUP,now:"REJECT",manualNode:null});};
+  await c.changeNode(OPENAI_GROUP,null);
+  assert.equal(calls.filter(x=>x[0]==="auto").length,1);
+  assert.equal(calls.filter(x=>x[0]==="confirm").length,0);
+  assert.deepEqual(calls.filter(x=>x[0]==="toast"),[["toast","自动选点已开启，正在等待可用节点。","info"]]);
 });

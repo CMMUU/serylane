@@ -39,6 +39,8 @@ Aktualisiere eine Karte oder alle Abonnements. Nutzung und Konfiguration werden 
 
 Beide Auswahlmodi schließen sich aus. Wähle manuell einen Knoten in einer Richtliniengruppe und miss die Latenz, oder nutze AI-Proxy mit 1–10 geeigneten Knoten. Ein Knoten hat keinen Ersatz. Wende die manuelle Auswahl an und warte auf ihre Bestätigung, oder stelle die automatische Auswahl wieder her. Änderungen betreffen neue Verbindungen.
 
+Ab v0.7.52 nutzt der Automatikmodus nach jeder erfolgreichen vollständigen Prüfung den bestplatzierten geeigneten Knoten für neue Verbindungen. Normale Zustandsprüfungen behalten einen funktionierenden Ausgang bei. Eine manuelle Festlegung wird nicht überschrieben. Ist der festgelegte Knoten nicht mehr geeignet und lehnt der Kern neue Verbindungen dieser Gruppe nachweislich ab, zeigt der AI-Proxy eine Pause an. Wähle einen anderen Knoten oder stelle die Automatik wieder her. Ohne geeigneten Knoten bleibt die Auswahl im Wartezustand.
+
 ## AI-Werkzeuge, Domain-Routing und Codex
 <!-- anchor: ai-tools -->
 
