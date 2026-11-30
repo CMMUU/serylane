@@ -39,6 +39,8 @@ Actualisez une carte ou tous les abonnements. Les quotas et la configuration son
 
 Les modes de sélection sont mutuellement exclusifs. Choisissez un nœud dans un groupe et mesurez sa latence, ou utilisez le proxy AI avec 1 à 10 nœuds admissibles. Avec un seul nœud, il n’y a pas de secours. Appliquez votre sélection et attendez sa confirmation, ou réactivez la sélection automatique. Le changement concerne les connexions suivantes.
 
+À partir de la v0.7.52, après chaque sélection complète réussie, le mode automatique utilise le nœud admissible le mieux classé pour les nouvelles connexions. Les contrôles de santé ordinaires conservent une sortie qui fonctionne. Un choix manuel n’est jamais remplacé par la sélection. Si le nœud fixé ne remplit plus les critères et que le cœur confirme le rejet des nouvelles connexions du groupe, le proxy AI signale la pause. Choisissez un autre nœud ou réactivez le mode automatique. Si aucun nœud ne convient, la page indique que la sélection est en attente.
+
 ## Outils AI, routage et Codex
 <!-- anchor: ai-tools -->
 

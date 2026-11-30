@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = 搜索规则
 ui-ff5483eaf05db2 = OpenAI 自动灾备已停用
 ui-ffd93f2395a8b6 = 规则元数据无效
 ui-fff85cb974804c = { $p1 } 个候选节点{ $p2 } · { $p3 }/{ $p4 } 个候选通过
+
+ui-ai-pin-paused = OpenAI 新连接已暂停
+ui-ai-pin-detail = 你固定的「{ $node }」已不符合本组的使用条件。为保留你的选择，Serylane 没有更换出口。
+ui-ai-pin-choose = 选择其他节点
+ui-ai-auto-waiting = 自动选点已开启，正在等待可用节点。
+ui-ai-screen-rule = 完整筛选后，自动模式使用排名第一的合格节点；手动固定的选择保持不变。
+ui-ai-outlet-confirmed = 已核对本轮推荐出口
+ui-ai-outlet-manual = 已保留手动固定的节点
+ui-ai-outlet-saved = 筛选结果已保存
+ui-ai-outlet-waiting = 等待可用节点
+ui-ai-outlet-unverified = 实际出口待核对
+ui-ai-screen-result = { $name }：{ $detail } · { $outlet }

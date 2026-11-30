@@ -5,6 +5,7 @@ use crate::mihomo_api::MihomoApiClient;
 use crate::models::{
     AppSettings, NetworkMode, OpenAiNodeScore, OpenAiPolicy, RoutingMode, ValidationReport,
 };
+use crate::node_selection::{AutoOutlet, RunningIdentity};
 use crate::openai_ranking::{self, RankSignals};
 use crate::openai_stability::probe_target;
 use crate::route_health::{ProbeReport, ProbeState, Target};
@@ -60,6 +61,7 @@ pub struct SelectionDiagnostics {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenAiPolicyTaskSnapshot {
+    pub outlet: Option<AutoOutlet>,
     pub running: bool,
     pub profile_id: Option<Uuid>,
     pub phase: OpenAiTaskPhase,
@@ -76,6 +78,7 @@ pub struct OpenAiPolicyTaskSnapshot {
 impl Default for OpenAiPolicyTaskSnapshot {
     fn default() -> Self {
         Self {
+            outlet: None,
             running: false,
             profile_id: None,
             phase: OpenAiTaskPhase::Idle,
@@ -134,6 +137,7 @@ impl OpenAiPolicyTaskManager {
             .map_err(|_| AppError::Conflict("已有 OpenAI 节点筛选任务正在运行".to_string()))?;
         self.cancelled.store(false, Ordering::Release);
         let snapshot = OpenAiPolicyTaskSnapshot {
+            outlet: None,
             running: true,
             profile_id: Some(profile_id),
             phase: OpenAiTaskPhase::Preparing,
@@ -193,7 +197,7 @@ impl OpenAiPolicyTaskManager {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    fn finish_success(&self, policy: OpenAiPolicy) -> AppResult<()> {
+    fn finish_success(&self, policy: OpenAiPolicy, outlet: AutoOutlet) -> AppResult<()> {
         let selected = policy.selected_nodes.len();
         let healthy = policy.healthy_count;
         {
@@ -215,6 +219,7 @@ impl OpenAiPolicyTaskManager {
             snapshot.finished_at = Some(Utc::now());
             snapshot.error = None;
             snapshot.result = Some(policy);
+            snapshot.outlet = Some(outlet);
         }
         self.running.store(false, Ordering::Release);
         self.cancelled.store(false, Ordering::Release);
@@ -269,14 +274,18 @@ pub fn start_generation(
     }
 
     let manager = app.state::<OpenAiPolicyTaskManager>();
+    let started_run = (storage.state()?.active_profile_id == Some(profile_id))
+        .then(|| app.state::<runtime::MihomoRuntime>().running_identity())
+        .flatten();
     let snapshot = manager.begin(profile_id)?;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let result = generate_and_apply(&app, profile_id, auto_maintain, mode_revision).await;
+        let result =
+            generate_and_apply(&app, profile_id, auto_maintain, mode_revision, started_run).await;
         let manager = app.state::<OpenAiPolicyTaskManager>();
         match result {
-            Ok(policy) => {
-                let _ = manager.finish_success(policy);
+            Ok((policy, outlet)) => {
+                let _ = manager.finish_success(policy, outlet);
             }
             Err(error) => {
                 let cancelled = manager.is_cancelled() || error.to_string().contains("任务已取消");
@@ -301,7 +310,8 @@ async fn generate_and_apply(
     profile_id: Uuid,
     auto_maintain: bool,
     mode_revision: Uuid,
-) -> AppResult<OpenAiPolicy> {
+    started_run: Option<RunningIdentity>,
+) -> AppResult<(OpenAiPolicy, AutoOutlet)> {
     update_progress(
         app,
         OpenAiTaskPhase::Preparing,
@@ -365,11 +375,16 @@ async fn generate_and_apply(
         1,
         "正在生成配置版本并执行 Mihomo 原生校验".to_string(),
     )?;
-    apply_policy_revision_checked(
+    let outlet = apply_policy_revision_checked(
         app,
         profile_id,
         &policy,
-        Some((revision_id, cost_preferences.revision, mode_revision)),
+        Some((
+            revision_id,
+            cost_preferences.revision,
+            mode_revision,
+            started_run,
+        )),
     )
     .await?;
     update_progress(
@@ -379,7 +394,7 @@ async fn generate_and_apply(
         1,
         "OpenAI 自动灾备配置已经生成".to_string(),
     )?;
-    Ok(policy)
+    Ok((policy, outlet))
 }
 
 pub(crate) async fn apply_policy_revision(
@@ -387,15 +402,17 @@ pub(crate) async fn apply_policy_revision(
     profile_id: Uuid,
     policy: &OpenAiPolicy,
 ) -> AppResult<()> {
-    apply_policy_revision_checked(app, profile_id, policy, None).await
+    apply_policy_revision_checked(app, profile_id, policy, None)
+        .await
+        .map(|_| ())
 }
 
 async fn apply_policy_revision_checked(
     app: &AppHandle,
     profile_id: Uuid,
     policy: &OpenAiPolicy,
-    expected: Option<(Uuid, u64, Uuid)>,
-) -> AppResult<()> {
+    expected: Option<(Uuid, u64, Uuid, Option<RunningIdentity>)>,
+) -> AppResult<AutoOutlet> {
     let permit = crate::user_rules::acquire_configuration(app)?;
     let storage = AppStorage::from_app(app)?;
     crate::manual_outbound::require_proxy_mode(&storage.settings()?)?;
@@ -403,7 +420,7 @@ async fn apply_policy_revision_checked(
     let previous_revision_id = profile
         .active_revision_id
         .ok_or_else(|| AppError::NotFound("配置没有活动版本".to_string()))?;
-    if let Some((revision, costs, mode_revision)) = expected {
+    if let Some((revision, costs, mode_revision, _)) = expected {
         check_cancelled(app)?;
         crate::manual_outbound::require_revision(&storage.settings()?, mode_revision)?;
         if previous_revision_id != revision || storage.openai_costs(profile_id)?.revision != costs {
@@ -428,7 +445,9 @@ async fn apply_policy_revision_checked(
         native_core_validated: true,
     };
     let applies_to_runtime = storage.state()?.active_profile_id == Some(profile_id);
+    let mut outlet = AutoOutlet::Saved;
     if applies_to_runtime {
+        let mut committed_revision = None;
         crate::user_rules::apply_profile_config(
             app,
             &storage,
@@ -448,11 +467,30 @@ async fn apply_policy_revision_checked(
                     revision.id,
                     &effective.yaml,
                 )?;
+                committed_revision = Some(revision.id);
                 Ok(())
             },
             &permit,
         )
         .await?;
+        // Exactly once at the successful full-generation commit. A timer,
+        // health check, page refresh or non-screening revision never enters here.
+        if let (Some((_, _, mode, Some(run))), Some(revision)) = (expected, committed_revision) {
+            if app.state::<runtime::MihomoRuntime>().running_identity() == Some(run) {
+                outlet = crate::node_selection::apply_screened_first(
+                    app,
+                    &storage,
+                    profile_id,
+                    revision,
+                    run,
+                    mode,
+                    previous_revision_id,
+                )
+                .await
+                .map(|(state, _)| state)
+                .unwrap_or(AutoOutlet::Unverified);
+            }
+        }
         app.state::<crate::openai_stability::StabilityManager>()
             .update_policy_status(app);
     } else {
@@ -470,7 +508,7 @@ async fn apply_policy_revision_checked(
             return Err(error);
         }
     }
-    Ok(())
+    Ok(outlet)
 }
 
 async fn benchmark_nodes(

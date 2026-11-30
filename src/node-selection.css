@@ -51,3 +51,7 @@
   .node-choice label { flex-basis: 100%; }
 }
 .cost-node-evidence { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+.ai-pin-notice { margin-block: 12px; font-size: 14px; overflow-wrap: anywhere; }
+.ai-pin-notice p { margin-block: 3px 8px; }
+.ai-pin-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.52 - 2026-11-30
+
+- AI Proxy reports when an invalid manual pin is blocking new OpenAI connections. Choose a different node in place or restore automatic selection.
+- After each successful full screening, automatic mode selects the highest-ranked eligible exit and verifies it against Mihomo. Manual pins are preserved, including changes made while screening. Routine health checks do not reset healthy exits.
+
 ## 0.7.51 - 2026-11-21
 
 - Choose the interface language during Windows setup or before entering the application on first launch.

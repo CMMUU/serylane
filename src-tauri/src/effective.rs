@@ -518,16 +518,25 @@ fn apply_openai_policy(
             .to_string(),
         ),
     );
+    // The previous manual pin can disappear on reload. If Mihomo cannot
+    // restore it, the first selectable member must be REJECT, not another
+    // user's exit, even before the stability worker gets its first tick.
+    if managed || insufficient {
+        let invalid_pin = managed
+            && policy
+                .runtime_manual_node
+                .as_ref()
+                .is_some_and(|pin| !selected.contains(pin));
+        if invalid_pin {
+            selected.insert(0, "REJECT".into());
+        } else {
+            selected.push("REJECT".into());
+        }
+    }
     insert(
         &mut group,
         "proxies",
-        Value::Sequence(
-            selected
-                .into_iter()
-                .chain((managed || insufficient).then(|| "REJECT".to_string()))
-                .map(Value::String)
-                .collect(),
-        ),
+        Value::Sequence(selected.into_iter().map(Value::String).collect()),
     );
     insert(
         &mut group,
@@ -1044,6 +1053,29 @@ rules:
         assert_eq!(group["proxies"][0].as_str(), Some("JP sample-2"));
         assert_eq!(group["proxies"][1].as_str(), Some("JP sample"));
         assert_eq!(group["proxies"][2].as_str(), Some("REJECT"));
+        let mut missing = policy.clone();
+        missing.runtime_manual_node = Some("JP removed".into());
+        let blocked = build_effective_config_with_policy(
+            &source,
+            &AppSettings {
+                proxy_mode: crate::manual_outbound::ProxyMode::Ai,
+                ..Default::default()
+            },
+            RoutingMode::Rule,
+            Some(&missing),
+        )
+        .unwrap();
+        let blocked: Value = serde_yaml::from_str(&blocked.yaml).unwrap();
+        let members = blocked["proxy-groups"][0]["proxies"].as_sequence().unwrap();
+        assert_eq!(members[0].as_str(), Some("REJECT"));
+        assert_eq!(
+            members
+                .iter()
+                .filter(|m| m.as_str() == Some("REJECT"))
+                .count(),
+            1
+        );
+        assert!(members.iter().any(|m| m.as_str() == Some("JP sample"))); // recoverable in-place
         if let Some(binary) = std::env::var_os("MIHOMO_TEST_BINARY") {
             let root = tempfile::tempdir().unwrap();
             for (name, yaml) in [

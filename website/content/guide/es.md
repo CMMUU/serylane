@@ -39,6 +39,8 @@ Actualiza una tarjeta o todas las suscripciones. El consumo y la configuración 
 
 Los modos se excluyen mutuamente. Puedes elegir un nodo de un grupo y medir su latencia, o usar el proxy de IA con 1–10 nodos válidos. Con uno solo no hay respaldo. Aplica el nodo y espera la confirmación, o vuelve a la selección automática. La selección afecta a nuevas conexiones.
 
+Desde la v0.7.52, cada evaluación completa que termina con éxito selecciona en modo automático el nodo válido mejor clasificado para las nuevas conexiones. Las comprobaciones rutinarias conservan una salida que funciona. La evaluación no sustituye un nodo fijado manualmente. Si ese nodo deja de cumplir los requisitos y el núcleo confirma que está rechazando las nuevas conexiones del grupo, el proxy de IA indica que están en pausa. Elige otro nodo o restaura la selección automática. Si no hay un nodo válido, la página muestra que está en espera.
+
 ## Herramientas de IA, dominios y Codex
 <!-- anchor: ai-tools -->
 

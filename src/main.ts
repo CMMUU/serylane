@@ -1,4 +1,4 @@
-import { applyAppLocale, formatLocale, initialLocale, localeOptions, message, observeLocalizedMarkup, setLocalizedDate, setPlainText, setLocalizedText, setMessage, sourceText } from "./i18n";
+import { applyAppLocale, formatLocale, initialLocale, localeOptions, message, observeLocalizedMarkup, setLocalizedDate, setPlainText, setLocalizedText, localizeText, setMessage, sourceText } from "./i18n";
 import { appLifecycle, type LifecycleSnapshot } from "./app-lifecycle";
 import { PageReads } from "./read-coordinator";
 import { stableMarkup } from "./stable-dom";
@@ -17,7 +17,7 @@ import "./subscription-cards.css";
 import "./node-selection.css";
 import "./manual-outbound.css";
 import { manualOutboundMarkup, mountManualOutbound, nodeGridMarkup, type ManualOutboundState } from "./manual-outbound";
-import { aiNodeBlockReason, isConfirmedAiChoice, generalGroups, currentNodeMarkup, nodeSelectionMarkup, openAiRecommendations, openAiRecommendationMarkup, type ProxyMap } from "./node-selection";
+import { aiNodeBlockReason, aiRecoveryMarkup, pausedManualNode, isConfirmedAiChoice, generalGroups, currentNodeMarkup, nodeSelectionMarkup, openAiRecommendations, openAiRecommendationMarkup, type ProxyMap } from "./node-selection";
 import { mountOpenAiCosts, openAiCostsMarkup } from "./openai-costs";
 import { subscriptionCardMarkup, subscriptionRecommendationRanks, newestSubscriptionStatus, synchronizedProfiles } from "./subscription-cards";
 import { subscriptionImportMarkup, subscriptionNetworkMarkup, describeSubscriptionImport } from "./subscription-import";
@@ -2274,6 +2274,10 @@ function renderOpenAiPolicy() {
   const rankingSnapshot = runtimeGroup ? matchingProxies?.openaiRanking as RouteSnapshot["stability"] | undefined : undefined;
   const recommendations = openAiRecommendations(active.profile, rankingSnapshot, runtimeGroup?.all);
   const candidates = ranking ? recommendations.map(node => node.name) : policy.selectedNodes.map(node => node.name).filter(name => runtimeGroup?.all?.includes(name));
+  const pickerBusy = Boolean(pending) || Boolean(running && task?.phase === "applying");
+  const recovery = policy.enabled ? aiRecoveryMarkup(runtimeGroup,
+    candidates.some(n => runtimeGroup?.all?.includes(n) && aiNodeBlockReason(proxyMap[n]) === null),
+    pickerBusy, pending?.group === OPENAI_GROUP_NAME && pending.node === null) : "";
   const currentNode = runtimeGroup?.now ?? (ranking ? recommendations.find(node => node.rank !== null)?.name : policy.selectedNodes[0]?.name) ?? "—";
   const progress = task?.total
     ? Math.min(100, Math.round((task.completed / task.total) * 100))
@@ -2305,6 +2309,8 @@ function renderOpenAiPolicy() {
         ${policy.enabled && !task?.running ? "<button class=\"button button-danger\" data-render-key=\"policy-disable\" data-openai-action=\"disable\"><!--i18n:ui-4e6fd0e28c5586-->停用</button>" : ""}
       </div>
     </div>
+    ${recovery}
+    ${ranking && policy.enabled ? '<p class="hint" data-render-key="ai-screen-rule"><!--i18n:ui-ai-screen-rule-->完整筛选后，自动模式使用排名第一的合格节点；手动固定的选择保持不变。</p>' : ""}
     ${running ? `
       <div class="openai-progress" aria-label="${escapeHtml(task!.message)}">
         <span style="width:${progress}%"></span>
@@ -2318,7 +2324,7 @@ function renderOpenAiPolicy() {
     ${taskForActive && task?.phase === "failed" && task.error ? `<div class="openai-error">${escapeHtml(task.error)}</div>` : ""}
     ${rankingSnapshot?.profileId === active.profile.id && rankingSnapshot.revisionId === active.profile.activeRevisionId && rankingSnapshot.running && rankingSnapshot.commonFailure ? "<p class=\"hint\"><!--i18n:ui-aa92a6c69d426d-->多个出口同时探测失败，等待复查。</p>" : ""}
     ${ranking ? openAiRecommendationMarkup(recommendations, runtimeGroup?.now, runtimeGroup ? proxyMap : undefined) : policy.enabled ? "<p class=\"hint\"><!--i18n:ui-4233f2dfd46209-->重新筛选节点后可查看推荐顺序。</p>" : ""}
-    ${runtimeGroup && policy.enabled ? nodeSelectionMarkup(OPENAI_GROUP_NAME, runtimeGroup, Boolean(pending) || Boolean(task?.running), candidates, proxyMap, recommendations, {
+    ${runtimeGroup && policy.enabled ? nodeSelectionMarkup(OPENAI_GROUP_NAME, runtimeGroup, pickerBusy, candidates, proxyMap, recommendations, {
       draft: aiNodeDraft?.node, pending: pending?.group === OPENAI_GROUP_NAME ? pending : undefined,
     }) : "<p class=\"node-choice-help\"><!--i18n:ui-d3bc2ee2fcc02d-->生成灾备并启动核心后，可手动选择候选节点。不需要 OpenAI 灾备时，请在「自选节点」页切换为普通策略组选点。</p>"}
     <div class="openai-policy-stats">
@@ -2388,13 +2394,15 @@ async function performOpenAiTaskRead() {
   ) {
     openAiTaskFinishedAt = task.finishedAt;
     if (task.phase === "completed") {
-      const completedProfile = store.subscriptions.find(
-        (subscription) => subscription.profile.id === task.profileId,
-      );
-      const applied = completedProfile?.active;
+      const outletText = task.outlet && ({
+        confirmed: "已核对本轮推荐出口", manual: "已保留手动固定的节点", saved: "筛选结果已保存",
+        waiting: "等待可用节点", unverified: "实际出口待核对",
+      } as const)[task.outlet];
+      const profileName = store.subscriptions.find(s => s.profile.id === task.profileId)?.profile.displayName ?? "";
+      const detail = localizeText(task.message);
+      const summary = outletText ? message("ui-ai-screen-result", { name: profileName, detail, outlet: localizeText(outletText) }) : null;
       toast(
-        `${completedProfile?.profile.displayName ?? "订阅"}：${task.message}${applied ? "，已应用" : "，激活后生效"}`,
-        "success",
+        summary ?? task.message, task.outlet === "unverified" || task.outlet === "waiting" ? "info" : "success",
       );
       await refreshBase();
       if (store.runtime?.phase === "running" && task.profileId === store.activeProfile?.profile.id) {
@@ -2501,7 +2509,7 @@ async function changeNode(group: string, node: string | null, returnFocus?: HTML
     return;
   }
   const eligible = () => !runtimeActionInFlight && !networkModeSwitching && !manualModeSwitching &&
-    !settingsSaving && !(ai && store.openAiTask?.running);
+    !settingsSaving && !(ai && store.openAiTask?.profileId === profile?.id && store.openAiTask?.running && store.openAiTask.phase === "applying");
   if (!profile?.activeRevisionId || store.runtime?.phase !== "running" || !snapshot || !mode || !eligible() ||
       (ai ? mode.mode !== "ai" || profile.routingMode !== "rule" : mode.mode !== "manual") ||
       snapshot.profileId !== profile.id || snapshot.revisionId !== profile.activeRevisionId || snapshot.modeRevision !== mode.revision) {
@@ -2528,10 +2536,10 @@ async function changeNode(group: string, node: string | null, returnFocus?: HTML
   let reconcile = false;
   nodeSelectionBusy = true;
   try {
-    if (node === null || !ai) {
+    if (!ai || (node === null && !pausedManualNode(map[group]))) {
       const confirmed = await confirmAction({ title: node === null ? "恢复自动选择？" : "应用所选节点？", message: `${group}${node === null ? "：恢复该组的自动策略。" : ` → ${node}。`}只影响命中此组的后续新连接，不主动断开已有连接。Fallback / URLTest 的手动选择为优先使用，失效时核心仍可能回退。`, confirmLabel: node === null ? "恢复自动" : "应用节点", returnFocus });
       if (!confirmed) return;
-    } else if (map[node]?.trafficMultiplier == null) {
+    } else if (node !== null && map[node]?.trafficMultiplier == null) {
       const confirmed = await confirmAction({ title: "确认节点费用", message: "此节点的流量倍率未知，仍要应用吗？已有连接不会断开。", confirmLabel: "应用节点", returnFocus });
       if (!confirmed) return;
     }
@@ -2589,7 +2597,8 @@ async function changeNode(group: string, node: string | null, returnFocus?: HTML
     } else if (observed && node === null &&
         (receipt.groupType === "Selector" && ai ? receipt.manualNode === null : !receipt.fixed)) {
       if (ai) aiNodeDraft = null;
-      toast("已恢复自动选择", "success");
+      const waiting = ai && receipt.groupType === "Selector" && receipt.now === "REJECT";
+      toast(waiting ? "自动选点已开启，正在等待可用节点。" : "已恢复自动选择", waiting ? "info" : "success");
     } else if (observed && node !== null && receipt.now && receipt.now !== node) {
       toast(receipt.fixed === node ? `已设为优先节点，当前出口：${receipt.now}` : `核心仍使用 ${receipt.now}，尚未切到所选节点。`, "info");
     } else {
@@ -3158,6 +3167,14 @@ $("#confirmation-modal")!.addEventListener("click", (event) => {
   if (button?.dataset.confirmationAction === "confirm") closeConfirmation(true);
 });
 
+$("#openai-policy-card")!.addEventListener("click", event => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-ai-choose-replacement]");
+  if (!button || button.disabled) return;
+  const select = button.closest("#openai-policy-card")?.querySelector<HTMLSelectElement>("form[data-node-group] select");
+  if (!select || select.disabled) return;
+  select.focus();
+  try { select.showPicker?.(); } catch { /* Older WebViews still expose the focused native control. */ }
+});
 $("#openai-policy-card")!.addEventListener("change", event => {
   const select = (event.target as HTMLElement).closest<HTMLSelectElement>("form[data-node-group] select");
   if (!select || select.disabled || currentNodeSelection()) return;

@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = Règles de recherche
 ui-ff5483eaf05db2 = OpenAI automatique de préparation aux catastrophes désactivé
 ui-ffd93f2395a8b6 = Les métadonnées de règle ne sont pas valides
 ui-fff85cb974804c = { $p1 } Nodules du candidat { $p2 } { $p3 } / { $p4 }
+
+ui-ai-pin-paused = Nouvelles connexions à OpenAI en pause
+ui-ai-pin-detail = Le nœud épinglé « { $node } » ne remplit plus les critères du groupe. Serylane n’a pas changé de sortie.
+ui-ai-pin-choose = Choisir un autre nœud
+ui-ai-auto-waiting = Sélection automatique activée. En attente d’un nœud disponible.
+ui-ai-screen-rule = Après une évaluation complète, le mode automatique utilise le meilleur nœud admissible. Les choix manuels restent inchangés.
+ui-ai-outlet-confirmed = Sortie recommandée vérifiée
+ui-ai-outlet-manual = Choix manuel conservé
+ui-ai-outlet-saved = Résultats enregistrés
+ui-ai-outlet-waiting = En attente d’un nœud disponible
+ui-ai-outlet-unverified = Sortie effective non vérifiée
+ui-ai-screen-result = { $name } : { $detail } · { $outlet }

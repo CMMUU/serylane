@@ -74,6 +74,7 @@ export type OpenAiTaskPhase =
 
 export type SelectionDiagnostics = { extracted: number; excludedRegion: number; excludedCost: number; eligible: number; tested: number; reachable: number | null; qualityPassed: number | null; selected: number | null };
 export type OpenAiPolicyTask = {
+  outlet?: "confirmed" | "manual" | "saved" | "waiting" | "unverified" | null;
   diagnostics?: SelectionDiagnostics | null;
   running: boolean;
   profileId: string | null;

@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = Regras de busca
 ui-ff5483eaf05db2 = OpenAI automática preparação para desastres desativados
 ui-ffd93f2395a8b6 = Metais de regra inválidos.
 ui-fff85cb974804c = { $p1 } Candidatos { $p2 } { $p3 } / { $p4 }
+
+ui-ai-pin-paused = Novas conexões com a OpenAI estão pausadas
+ui-ai-pin-detail = O nó fixado “{ $node }” não atende mais aos critérios do grupo. O Serylane não trocou a saída.
+ui-ai-pin-choose = Escolher outro nó
+ui-ai-auto-waiting = Seleção automática ativada. Aguardando um nó disponível.
+ui-ai-screen-rule = Após uma avaliação completa, o modo automático usa o nó elegível mais bem classificado. A escolha manual é mantida.
+ui-ai-outlet-confirmed = Saída recomendada verificada
+ui-ai-outlet-manual = Escolha manual mantida
+ui-ai-outlet-saved = Resultados salvos
+ui-ai-outlet-waiting = Aguardando um nó disponível
+ui-ai-outlet-unverified = Saída real ainda não verificada
+ui-ai-screen-result = { $name }: { $detail } · { $outlet }

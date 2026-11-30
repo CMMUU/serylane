@@ -1890,3 +1890,15 @@ ui-ff1804ddae6d4c = ルール検索
 ui-ff5483eaf05db2 = OpenAI自動災害対策の禁止
 ui-ffd93f2395a8b6 = ルールメタデータ無効
 ui-fff85cb974804c = { $p1 } の候補者の Nodes { $p2 } { $p3 }/{ $p4 }
+
+ui-ai-pin-paused = OpenAI への新規接続を一時停止しました
+ui-ai-pin-detail = 固定したノード「{ $node }」は、このグループの条件を満たさなくなりました。出口は変更していません。
+ui-ai-pin-choose = 別のノードを選ぶ
+ui-ai-auto-waiting = 自動選択は有効です。利用可能なノードを待っています。
+ui-ai-screen-rule = 全候補の評価後、自動モードでは条件を満たす最上位のノードを使用します。手動で固定したノードは変更しません。
+ui-ai-outlet-confirmed = 今回の推奨出口を確認済み
+ui-ai-outlet-manual = 手動の固定を維持
+ui-ai-outlet-saved = 評価結果を保存しました
+ui-ai-outlet-waiting = 利用可能なノードを待機中
+ui-ai-outlet-unverified = 実際の出口は未確認
+ui-ai-screen-result = { $name }：{ $detail } · { $outlet }

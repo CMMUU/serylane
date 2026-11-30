@@ -3,12 +3,29 @@ import type { CurrentNodeDetails, ProfileRecord, RouteSnapshot, RoutingMode } fr
 export const OPENAI_GROUP = "🤖 OpenAI 自动灾备";
 export type NodeMetadata = { regions: string[]; regionStatus: "supported" | "unsupported" | "restricted" | "unknown" | "ambiguous"; regionReason: string; eligible: boolean; ruleVersion: string; ruleSource: string; checkedAt: string; nameMultiplier: number | null; multiplierSource: "name" | "manual" | "unknown" | "conflict" | "invalid" };
 export const multiplierSourceLabel = (source: NodeMetadata["multiplierSource"] | undefined): string => ({ name: "名称识别", manual: "手动覆盖", unknown: "倍率未知", conflict: "倍率冲突", invalid: "倍率无效" })[source ?? "unknown"];
-export type ProxyNode = { history?: { delay: number; time?: string }[]; type?: string; now?: string; all?: string[]; fixed?: string | boolean; manualNode?: string | null; aiChoiceUnverified?: boolean; alive?: boolean; udp?: boolean; trafficMultiplier?: number | null; withinCostBudget?: boolean; metadata?: NodeMetadata };
+export type ProxyNode = { history?: { delay: number; time?: string }[]; type?: string; now?: string; all?: string[]; fixed?: string | boolean; manualNode?: string | null; pausedManualNode?: string | null; aiChoiceUnverified?: boolean; alive?: boolean; udp?: boolean; trafficMultiplier?: number | null; withinCostBudget?: boolean; metadata?: NodeMetadata };
 export type ProxyMap = Record<string, ProxyNode>;
 export type OpenAiRecommendation = { name: string; rank: number | null; score: number | null; streamSamples: number; connectionSamples: number; cooling: boolean; unavailable: boolean };
 export const escapeNode = (value: unknown): string => String(value ?? "—").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 export const canSelectNode = (node: ProxyNode): boolean => ["Selector", "Fallback", "URLTest"].includes(node.type ?? "") && Array.isArray(node.all);
 export const canRestoreAuto = (group: string, node: ProxyNode): boolean => Boolean(node.manualNode && group === OPENAI_GROUP) || Boolean(node.fixed && ["Fallback", "URLTest"].includes(node.type ?? ""));
+// Render only an explicit backend diagnosis from the same current, verified group.
+export function pausedManualNode(group?: ProxyNode): string | null {
+  return group?.type === "Selector" && !group.aiChoiceUnverified && group.now === "REJECT" &&
+    group.pausedManualNode && group.pausedManualNode === group.manualNode ? group.pausedManualNode : null;
+}
+
+export function aiRecoveryMarkup(group: ProxyNode | undefined, canChoose: boolean, busy: boolean, restoring: boolean): string {
+  const pin = pausedManualNode(group);
+  if (!pin) return group?.type === "Selector" && !group.aiChoiceUnverified && group.now === "REJECT" && group.manualNode === null
+    ? '<p role="status" class="warning-box" data-render-key="auto-awaiting"><!--i18n:ui-ai-auto-waiting-->自动选点已开启，正在等待可用节点。</p>' : "";
+  return `<section class="warning-box ai-pin-notice" data-render-key="ai-pin-notice" aria-labelledby="ai-pin-notice-title">
+    <div role="status"><strong id="ai-pin-notice-title"><!--i18n:ui-ai-pin-paused-->OpenAI 新连接已暂停</strong>
+    <p><!--i18n:ui-ai-pin-detail-->你固定的「${escapeNode(pin)}」已不符合本组的使用条件。为保留你的选择，Serylane 没有更换出口。</p></div>
+    <div class="ai-pin-actions"><button type="button" class="button" data-ai-choose-replacement ${busy || !canChoose ? "disabled" : ""}><!--i18n:ui-ai-pin-choose-->选择其他节点</button>
+    <button type="button" class="button button-primary" data-render-key="pin-auto" data-node-auto="${escapeNode(OPENAI_GROUP)}" data-node-action-loading aria-busy="${restoring}" ${busy ? "disabled" : ""}><!--i18n:-->${restoring ? "正在恢复自动…" : "恢复自动"}</button></div></section>`;
+}
+
 export function generalGroups(proxies: ProxyMap, mode: RoutingMode): string[] {
   if (mode === "direct") return [];
   if (mode === "global") return Array.isArray(proxies.GLOBAL?.all) ? ["GLOBAL"] : [];
@@ -134,8 +151,8 @@ export function nodeSelectionMarkup(
       return `<option data-render-key="node-choice-option:${escapeNode(name)}" value="${escapeNode(name)}" ${name === selected ? "selected" : ""} ${eligible ? "" : "disabled"}>${escapeNode(label)}${prices ? ` · ${prices[name]?.trafficMultiplier == null ? "倍率未知" : `${prices[name]?.trafficMultiplier}×`}` : ""}${recommendation?.cooling ? " · 冷却中" : ""}${eligible ? "" : ` · ${escapeNode(blockReason(name))}`}</option>`;
     }).join("")}</select></label>
     <button type="submit" class="button${applied ? "" : " button-primary"}" data-render-key="node-choice-apply" data-node-action-loading ${applied ? "data-ai-choice-applied" : ""} aria-busy="${applying}" ${locked || !selectedAvailable || applied ? "disabled" : ""}>${applying ? phaseLabel ?? "正在应用节点…" : applied ? "已应用" : "应用节点"}</button>
-    ${restoring || canRestoreAuto(group, node) ? `<button type="button" class="button button-quiet" data-render-key="node-choice-auto" data-node-auto="${escapeNode(group)}" data-node-action-loading aria-busy="${restoring}" ${locked ? "disabled" : ""}>${restoring ? phaseLabel ?? "正在恢复自动…" : "恢复自动"}</button>` : ""}
-  </form><p class="node-choice-help" data-render-key="node-choice-help:${escapeNode(group)}" role="status" ${choiceHelp ? "" : "hidden"}>${escapeNode(choiceHelp)}</p>${node.manualNode && !candidates.includes(node.manualNode) ? "<p class=\"node-choice-help\"><!--i18n:ui-4c0bc29de5b066-->原手动节点已不在候选中，请重新选择或恢复自动；不会静默恢复自动。</p>" : ""}`;
+    ${(restoring || canRestoreAuto(group, node)) && !(group === OPENAI_GROUP && pausedManualNode(node)) ? `<button type="button" class="button button-quiet" data-render-key="node-choice-auto" data-node-auto="${escapeNode(group)}" data-node-action-loading aria-busy="${restoring}" ${locked ? "disabled" : ""}>${restoring ? phaseLabel ?? "正在恢复自动…" : "恢复自动"}</button>` : ""}
+  </form><p class="node-choice-help" data-render-key="node-choice-help:${escapeNode(group)}" role="status" ${choiceHelp ? "" : "hidden"}>${escapeNode(choiceHelp)}</p>${node.manualNode && !pausedManualNode(node) && !candidates.includes(node.manualNode) ? "<p class=\"node-choice-help\"><!--i18n:ui-4c0bc29de5b066-->原手动节点已不在候选中，请重新选择或恢复自动；不会静默恢复自动。</p>" : ""}`;
 }
 
 export function currentNodeMarkup(label: string, group: string, proxies: ProxyMap, details: CurrentNodeDetails | undefined): string {
