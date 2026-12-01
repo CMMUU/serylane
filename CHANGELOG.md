@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.53 - 2026-12-01
+
+- On macOS, System Proxy and domain routing no longer reserve a TUN device. Switching across the TUN boundary restarts the core; in-flight connections may reconnect. Failed switches attempt to restore the previous working mode.
+- TUN lease expiry uses awake time and repeated observations, not one late heartbeat. Unexpected exits are retried up to three times when the last confirmed settings still apply. Stop and quit cancel recovery.
+
 ## 0.7.52 - 2026-11-30
 
 - AI Proxy reports when an invalid manual pin is blocking new OpenAI connections. Choose a different node in place or restore automatic selection.

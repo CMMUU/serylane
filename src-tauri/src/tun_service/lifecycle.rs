@@ -4,6 +4,53 @@ use std::sync::{Arc, Condvar, Mutex};
 #[cfg(any(target_os = "macos", test))]
 use std::time::{Duration, Instant};
 
+// A privileged lease is finite in awake time. A delayed watchdog observation
+// opens one confirmation window; repeated checks never push it forward.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const LEASE_SILENCE: Duration = Duration::from_secs(60);
+#[cfg(any(target_os = "macos", test))]
+const LEASE_CONFIRM: Duration = Duration::from_secs(8);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn awake_time() -> Duration {
+    // Darwin's monotonic clock that stops in system sleep. No GUI session or
+    // permanent power assertion is needed by either the daemon or the client.
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(id: libc::clockid_t) -> u64;
+    }
+    Duration::from_nanos(unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) })
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct LeaseWindow {
+    contact: Duration,
+    suspect: Option<Duration>,
+    missed: u8,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl LeaseWindow {
+    pub(crate) fn new(now: Duration) -> Self {
+        Self {
+            contact: now,
+            suspect: None,
+            missed: 0,
+        }
+    }
+    pub(crate) fn silence(&self, now: Duration) -> Duration {
+        now.saturating_sub(self.contact)
+    }
+    pub(crate) fn expired(&mut self, now: Duration) -> bool {
+        if self.silence(now) < LEASE_SILENCE {
+            return false;
+        }
+        let first = *self.suspect.get_or_insert(now);
+        self.missed = self.missed.saturating_add(1);
+        self.missed >= 3 && now.saturating_sub(first) >= LEASE_CONFIRM
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProbeRead<T> {
@@ -165,6 +212,36 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(2);
     const CACHE: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn short_observed_stalls_sleep_and_a_delayed_first_watchdog_tick_never_expire() {
+        let t = Duration::from_secs;
+        let mut lease = LeaseWindow::new(t(10));
+        for awake in [18, 28, 37] {
+            assert!(!lease.expired(t(awake)));
+        }
+        // Six hours of simulated sleep do not advance the awake-clock input.
+        assert!(!lease.expired(t(37)));
+        assert!(!lease.expired(t(200)));
+        assert!(!lease.expired(t(202)));
+        lease = LeaseWindow::new(t(203)); // authenticated heartbeat wins
+        assert!(!lease.expired(t(210)));
+        assert!(!lease.expired(t(263)));
+        assert!(!lease.expired(t(265)));
+        assert!(!lease.expired(t(269)));
+        assert!(lease.expired(t(271)));
+    }
+
+    #[test]
+    fn duration_and_multiple_missed_checks_are_both_required() {
+        let t = Duration::from_secs;
+        let mut lease = LeaseWindow::new(t(0));
+        assert!(!lease.expired(t(60)));
+        assert!(!lease.expired(t(100)));
+        assert!(lease.expired(t(102)));
+        let mut replacement = LeaseWindow::new(t(101));
+        assert!(!replacement.expired(t(102)));
+    }
 
     #[test]
     fn concurrent_readers_share_one_request_and_result() {

@@ -61,7 +61,7 @@ Serylane is an independent project. Bring your own proxy subscription or Mihomo 
 <!-- product-contract:start -->
 | Source fact | Current value |
 | --- | --- |
-| Source version | 0.7.52 (see Releases for published builds) |
+| Source version | 0.7.53 (see Releases for published builds) |
 | Website installers | Download center |
 | In-app updates | Direct GitHub → GitHub accelerator → GitHub through the running Serylane proxy → Download center |
 | Eligible AI nodes | 1–10. A single node has no fallback. |
@@ -73,6 +73,8 @@ Serylane is an independent project. Bring your own proxy subscription or Mihomo 
 This table is generated from the source and checked by tests. The [current product contract](docs/当前实现与业务契约.md) documents implementation details, defaults, and limitations. Historical release notes describe their specific versions.
 
 <a name="tun-平台边界"></a>
+
+On macOS, System Proxy and domain routing work without a TUN lease. Switching into or out of TUN replaces the core, so a running download or model stream may need to reconnect. If the core exits unexpectedly, Serylane checks the current settings and retries up to three times. Stop cancels recovery.
 
 ## TUN compatibility
 

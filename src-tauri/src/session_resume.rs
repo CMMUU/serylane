@@ -10,6 +10,11 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
 
+#[cfg(target_os = "macos")]
+mod crash;
+#[cfg(target_os = "macos")]
+pub(crate) use crash::{start_monitor, watch_confirmed_run};
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResumePhase {
@@ -25,6 +30,7 @@ pub enum ResumePhase {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionResumeStatus {
+    pub unexpected_exit: bool,
     pub phase: ResumePhase,
     pub message: String,
 }
@@ -43,10 +49,13 @@ pub struct SessionResumeManager {
     // Serialize the short process/proxy transitions against final cleanup. A
     // shutdown must not stop first and then let an in-flight start spawn again.
     runtime_transition: Mutex<()>,
+    #[cfg(target_os = "macos")]
+    crash: Mutex<crash::Supervisor>,
 }
 
 #[derive(Clone)]
 struct ResumePlan {
+    in_session: bool,
     generation: u64,
     settings: AppSettings,
     persistent: PersistentAppState,
@@ -54,13 +63,14 @@ struct ResumePlan {
 
 impl ResumePlan {
     fn matches(&self, settings: &AppSettings, state: &PersistentAppState) -> bool {
-        settings.restore_last_session
+        (self.in_session || settings.restore_last_session)
             && state.desired_running
             && self.persistent.active_profile_id == state.active_profile_id
             && self.persistent.active_revision_id == state.active_revision_id
             && self.settings.network_mode == settings.network_mode
             && self.settings.mixed_port == settings.mixed_port
             && self.settings.controller_port == settings.controller_port
+            && self.settings.controller_secret == settings.controller_secret
     }
 }
 
@@ -70,6 +80,7 @@ impl SessionResumeManager {
             .lock()
             .map(|state| state.status.clone())
             .unwrap_or(SessionResumeStatus {
+                unexpected_exit: false,
                 phase: ResumePhase::Paused,
                 message: "无法读取启动恢复状态，请手动启动。".into(),
             })
@@ -115,10 +126,12 @@ impl SessionResumeManager {
             (ResumePhase::Pending, "正在准备恢复上次的代理设置。")
         };
         state.status = SessionResumeStatus {
+            unexpected_exit: false,
             phase,
             message: message.into(),
         };
         (phase == ResumePhase::Pending).then(|| ResumePlan {
+            in_session: false,
             generation: state.generation,
             settings: settings.clone(),
             persistent: persistent.clone(),
@@ -138,7 +151,8 @@ impl SessionResumeManager {
             if state.generation != generation || self.shutting_down.load(Ordering::Acquire) {
                 return;
             }
-            state.status = SessionResumeStatus { phase, message };
+            state.status.phase = phase;
+            state.status.message = message;
         }
         self.emit(app);
     }
@@ -154,6 +168,7 @@ impl SessionResumeManager {
             );
             state.generation = state.generation.wrapping_add(1);
             state.status = SessionResumeStatus {
+                unexpected_exit: false,
                 phase: ResumePhase::Idle,
                 message: "当前运行状态由手动操作控制。".into(),
             };
@@ -447,6 +462,18 @@ async fn restore_attempt(app: &AppHandle, plan: &ResumePlan) -> bool {
     };
     match result {
         Ok(()) if manager.current(plan.generation) => {
+            #[cfg(target_os = "macos")]
+            if runtime.running_identity().is_none() {
+                // Release the startup state so the armed crash supervisor can
+                // claim this run; do not announce a restoration that just died.
+                manager.update(
+                    app,
+                    plan.generation,
+                    ResumePhase::Idle,
+                    "核心意外退出，正在核对运行设置。".into(),
+                );
+                return false;
+            }
             // Already true; intentionally do not rewrite a possibly newer
             // manual stop intent from a late startup task.
             manager.update(
@@ -485,7 +512,36 @@ async fn restore_attempt(app: &AppHandle, plan: &ResumePlan) -> bool {
 
 // Only Checking is transient. Approval, incompatible versions and failures
 // pause with their own explanation; no install/repair/elevation is attempted.
-async fn wait_for_tun_readiness<F, Fut>(mut read: F, budget: Duration) -> AppResult<()>
+async fn wait_for_tun_readiness<F, Fut>(read: F, budget: Duration) -> AppResult<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = AppResult<crate::tun_service::TunHelperStatus>>,
+{
+    let status = settled_helper_status(read, budget).await?;
+    if status.ready() {
+        Ok(())
+    } else {
+        Err(AppError::Platform(status.message))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn mode_helper_status() -> AppResult<crate::tun_service::TunHelperStatus> {
+    settled_helper_status(
+        || async {
+            tauri::async_runtime::spawn_blocking(crate::tun_service::status)
+                .await
+                .map_err(|_| AppError::Platform("辅助服务状态读取未完成，请稍后核对".into()))
+        },
+        Duration::from_secs(8),
+    )
+    .await
+}
+
+async fn settled_helper_status<F, Fut>(
+    mut read: F,
+    budget: Duration,
+) -> AppResult<crate::tun_service::TunHelperStatus>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = AppResult<crate::tun_service::TunHelperStatus>>,
@@ -498,13 +554,12 @@ where
                 AppError::Platform("等待辅助服务启动超时，请在设置中核对服务状态".into())
             })??;
         match status.state {
-            crate::tun_service::TunHelperState::Ready => return Ok(()),
             crate::tun_service::TunHelperState::Checking => {
                 tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_millis(200)))
                     .await
                     .map_err(|_| AppError::Platform("辅助服务仍在初始化，请稍后手动启动".into()))?;
             }
-            _ => return Err(AppError::Platform(status.message)),
+            _ => return Ok(status),
         }
     }
 }
@@ -553,6 +608,22 @@ mod tests {
             state,
             message: "fixture service status".into(),
             ..crate::tun_service::TunHelperStatus::unsupported("fixture")
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_mode_preflight_preserves_actionable_terminal_states() {
+        use crate::tun_service::TunHelperState::*;
+        for terminal in [Ready, RequiresApproval, NeedsRepair, InvalidInstallation] {
+            let mut observed = [Checking, terminal].into_iter();
+            let settled = settled_helper_status(
+                || std::future::ready(Ok(helper_status(observed.next().expect("no extra probes")))),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            assert_eq!(settled.state, terminal);
+            assert!(observed.next().is_none());
         }
     }
 

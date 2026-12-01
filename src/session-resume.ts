@@ -40,7 +40,8 @@ export function sessionResumePresentation(status: SessionResumeStatus | null) {
   return {
     busy,
     visible: busy || phase === "paused",
-    title: phase === "paused" ? "上次运行状态暂未恢复" : phase === "waiting_network" ? "等待网络恢复" : "正在恢复上次运行状态",
+    title: status?.unexpectedExit ? (phase === "paused" ? "意外退出后未恢复" : "正在恢复代理")
+      : phase === "paused" ? "上次运行状态暂未恢复" : phase === "waiting_network" ? "等待网络恢复" : "正在恢复上次运行状态",
     message: status?.message ?? "尚未读取恢复状态。",
   };
 }

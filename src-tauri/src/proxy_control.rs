@@ -672,6 +672,9 @@ fn transition_steps(before: NetworkMode, after: NetworkMode, transition: &Transi
 }
 
 async fn check_tun(app: &AppHandle, _stopping_previous: bool) -> Result<(), AppErrorDto> {
+    #[cfg(target_os = "macos")]
+    let mut helper = session_resume::mode_helper_status().await.map_err(dto)?;
+    #[cfg(not(target_os = "macos"))]
     let mut helper = crate::read_tun_helper_status().await?;
     if cfg!(target_os = "macos") && helper.state == TunHelperState::NotInstalled {
         helper = tauri::async_runtime::spawn_blocking(tun_service::install)
@@ -803,12 +806,6 @@ async fn perform_network(app: &AppHandle, request: Request) -> Result<Expected, 
         let mut error = dto(AppError::Conflict("请先创建并激活一个配置档案".into()));
         error.user_message.action = "profiles".into();
         return Err(error);
-    }
-    #[cfg(target_os = "macos")]
-    if let Request::Switch { mode } = request {
-        if crate::try_delegated_switch(app, &core, before, mode).await? {
-            return Ok(Expected::Active(mode));
-        }
     }
     let system_active = before == NetworkMode::SystemProxy
         && phase == RuntimePhase::Running

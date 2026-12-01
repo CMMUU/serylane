@@ -89,7 +89,19 @@ pub(crate) fn prepare_automatic_proxy_resume(app: &AppHandle) -> AppResult<Resum
         ));
     }
     #[cfg(target_os = "macos")]
-    if let SystemProxySnapshot::Macos { services } = &baseline {
+    if resume_pac_enabled(&baseline)? {
+        return Err(AppError::startup(
+            crate::error::StartupReason::ProxyChanged,
+            "系统已启用 PAC 或自动代理发现，自动恢复不会覆盖它",
+            None,
+        ));
+    }
+    Ok(ResumeProxyGuard { baseline })
+}
+
+#[cfg(target_os = "macos")]
+fn resume_pac_enabled(baseline: &SystemProxySnapshot) -> AppResult<bool> {
+    if let SystemProxySnapshot::Macos { services } = baseline {
         for service in services {
             for query in ["-getautoproxyurl", "-getproxyautodiscovery"] {
                 let value = run_command("networksetup", &[query, &service.service])?;
@@ -97,16 +109,33 @@ pub(crate) fn prepare_automatic_proxy_resume(app: &AppHandle) -> AppResult<Resum
                     line.trim().eq_ignore_ascii_case("Enabled: Yes")
                         || line.trim().eq_ignore_ascii_case("Auto Proxy Discovery: On")
                 }) {
-                    return Err(AppError::startup(
-                        crate::error::StartupReason::ProxyChanged,
-                        "系统已启用 PAC 或自动代理发现，自动恢复不会覆盖它",
-                        None,
-                    ));
+                    return Ok(true);
                 }
             }
         }
     }
-    Ok(ResumeProxyGuard { baseline })
+    Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn release_crashed_system_proxy(app: &AppHandle, port: u16) -> AppResult<()> {
+    let path = snapshot_path(app)?;
+    let saved: SystemProxySnapshot =
+        serde_json::from_slice(&fs::read(&path)?).map_err(|e| AppError::Platform(e.to_string()))?;
+    let current = capture_system_proxy()?;
+    if resume_pac_enabled(&current)?
+        || !proxy_matches_port(&current, port)
+        || !deletion_snapshot_owned(&saved, &current, port)
+    {
+        // Another client took over. Retire only our saved snapshot: a later
+        // normal quit must not restore it over that client's live settings.
+        fs::remove_file(&path)?;
+        return Err(AppError::Conflict("系统代理已变化，保留当前设置".into()));
+    }
+    check_resume_baseline(&capture_system_proxy()?, Some(&current))?;
+    restore_snapshot(&saved)?;
+    fs::remove_file(path)?;
+    Ok(())
 }
 
 pub(crate) fn enable_automatic_system_proxy(

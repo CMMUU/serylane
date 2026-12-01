@@ -14,6 +14,14 @@ const subscriptionSource = ts.transpileModule(read("src/subscription-cards.ts"),
 }).outputText;
 const { newestSubscriptionStatus, synchronizedProfiles } = await import(`data:text/javascript;base64,${Buffer.from(subscriptionSource).toString("base64")}`);
 
+test("in-session crash backoff is cancellable and not described as an offline login", () => {
+  const waiting = { unexpectedExit: true, phase: "waiting_network", message: "2s" };
+  assert.deepEqual(sessionResumePresentation(waiting), { busy: true, visible: true, title: "正在恢复代理", message: "2s" });
+  assert.equal(canStopSession("crashed", waiting, null), true);
+  assert.equal(sessionResumePresentation({ ...waiting, phase: "paused" }).title, "意外退出后未恢复");
+  assert.equal(sessionResumePresentation({ ...waiting, unexpectedExit: false }).title, "等待网络恢复");
+});
+
 test("startup modes preserve legacy intent and unrelated settings", () => {
   const legacy = { launchAtLogin: false, silentStartup: true, restoreLastSession: false, networkMode: "tun", controllerPort: 9090 };
   assert.equal(startupModeFromSettings(legacy), "manual");
@@ -179,4 +187,14 @@ test("all native binaries have explicit Cargo paths to avoid Tauri 2.11.4 discov
   assert.match(verifier, /serylane mihomo-tun-helper serylane-login-helper mihomo/);
   assert.match(verifier, /BundleProgram Contents\/MacOS\/mihomo-tun-helper/);
   assert.match(verifier, /codesign --verify --deep --strict/);
+});
+
+test("macOS supervision registers the original spawn receipt even if the child has since been reaped", () => {
+  const lib = read("src-tauri/src/lib.rs");
+  const start = lib.slice(lib.indexOf("async fn start_runtime_inner("), lib.indexOf("async fn finish_runtime_start("));
+  assert.match(start, /let started = app[\s\S]*?\.while_open\(/);
+  assert.match(start, /result\?;[\s\S]*?started\.started_at[\s\S]*?watch_confirmed_run\(app, started_at, settings\)/);
+  const supervisor = read("src-tauri/src/session_resume/crash.rs");
+  const arm = supervisor.slice(supervisor.indexOf("pub(crate) fn watch_confirmed_run"), supervisor.indexOf("pub(crate) fn start_monitor"));
+  assert.doesNotMatch(arm, /running_identity\(|\.status\(/, "a second liveness lookup reintroduces the startup race");
 });

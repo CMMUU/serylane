@@ -69,6 +69,7 @@
 <li>Before enabling system proxy or TUN, turn off the equivalent takeover mode in other proxy clients. AI domain routing is optional and <strong>off by default</strong>; leave it off if you do not need it.</li>
 </ol>
 </section>
+<section><h2>macOS proxy recovery</h2><p>System Proxy works without the TUN helper, including when domain routing is active. Switching into or out of TUN replaces the core; current connections may need to reconnect. After an unexpected exit, recovery checks the configuration and retries up to three times. Choose Stop to cancel.</p></section>
 <section id="current-capabilities">
 <h2>What the current design supports</h2>
 <ul>
