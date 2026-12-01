@@ -574,7 +574,11 @@ async fn start_runtime_for_settings(
     match &result {
         Ok(()) => {
             #[cfg(target_os = "macos")]
-            session_resume::watch_confirmed_run(app, state, settings);
+            if state.running_identity().is_none() {
+                // A just-accepted core may already have exited. Its captured
+                // run is supervised below; do not publish a stale Enabled.
+                return result;
+            }
             feedback.advance(app, operation, ConnectionPhase::Enabled);
             if settings.network_mode != NetworkMode::Tun {
                 feedback.probe(app, operation, settings.clone());
@@ -631,7 +635,8 @@ async fn start_runtime_inner(
     if settings.network_mode == NetworkMode::Tun {
         runtime::validate_source(app, &effective.yaml).map_err(dto)?;
     }
-    app.state::<session_resume::SessionResumeManager>()
+    let started = app
+        .state::<session_resume::SessionResumeManager>()
         .while_open(|| {
             storage.mark_clean_shutdown(false)?;
             #[cfg(target_os = "macos")]
@@ -653,7 +658,9 @@ async fn start_runtime_inner(
             }
         })
         .map_err(dto)?;
-    let run = state.running_identity();
+    // Capture the spawned identity before awaiting readiness. Looking it up
+    // again after the proxy becomes usable can lose an already-reaped child.
+    let run = started.pid.zip(started.started_at);
     let finish = finish_runtime_start(app, state, settings, automatic_proxy);
     let result = if settings.network_mode == NetworkMode::Tun {
         // Shutdown/another run invalidates every outstanding probe. Dropping
@@ -681,6 +688,10 @@ async fn start_runtime_inner(
         let _ = state.stop(Some(app));
     }
     result?;
+    #[cfg(target_os = "macos")]
+    if let Some(started_at) = started.started_at {
+        session_resume::watch_confirmed_run(app, started_at, settings);
+    }
     app_log::record(
         0,
         app_log::Area::Runtime,
@@ -1251,7 +1262,7 @@ async fn set_network_mode_with_permit(
 ) -> Result<PublicAppSettings, AppErrorDto> {
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let current = storage.settings().map_err(dto)?;
-    if state.running_identity().is_some() {
+    if let Some(_run) = state.running_identity() {
         if !can_switch_without_restart(current.network_mode, mode) {
             return Err(dto(AppError::Conflict(
                 "请先停止代理服务，再切换 TUN 模式".into(),
@@ -1289,7 +1300,7 @@ async fn set_network_mode_with_permit(
         return match result {
             Ok(settings) => {
                 #[cfg(target_os = "macos")]
-                session_resume::watch_confirmed_run(app, state, &settings);
+                session_resume::watch_confirmed_run(app, _run.1, &settings);
                 feedback.advance(app, operation, ConnectionPhase::Enabled);
                 feedback.probe(app, operation, settings.clone());
                 Ok(PublicAppSettings::from(&settings))

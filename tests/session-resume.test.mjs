@@ -188,3 +188,13 @@ test("all native binaries have explicit Cargo paths to avoid Tauri 2.11.4 discov
   assert.match(verifier, /BundleProgram Contents\/MacOS\/mihomo-tun-helper/);
   assert.match(verifier, /codesign --verify --deep --strict/);
 });
+
+test("macOS supervision registers the original spawn receipt even if the child has since been reaped", () => {
+  const lib = read("src-tauri/src/lib.rs");
+  const start = lib.slice(lib.indexOf("async fn start_runtime_inner("), lib.indexOf("async fn finish_runtime_start("));
+  assert.match(start, /let started = app[\s\S]*?\.while_open\(/);
+  assert.match(start, /result\?;[\s\S]*?started\.started_at[\s\S]*?watch_confirmed_run\(app, started_at, settings\)/);
+  const supervisor = read("src-tauri/src/session_resume/crash.rs");
+  const arm = supervisor.slice(supervisor.indexOf("pub(crate) fn watch_confirmed_run"), supervisor.indexOf("pub(crate) fn start_monitor"));
+  assert.doesNotMatch(arm, /running_identity\(|\.status\(/, "a second liveness lookup reintroduces the startup race");
+});

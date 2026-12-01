@@ -462,6 +462,18 @@ async fn restore_attempt(app: &AppHandle, plan: &ResumePlan) -> bool {
     };
     match result {
         Ok(()) if manager.current(plan.generation) => {
+            #[cfg(target_os = "macos")]
+            if runtime.running_identity().is_none() {
+                // Release the startup state so the armed crash supervisor can
+                // claim this run; do not announce a restoration that just died.
+                manager.update(
+                    app,
+                    plan.generation,
+                    ResumePhase::Idle,
+                    "核心意外退出，正在核对运行设置。".into(),
+                );
+                return false;
+            }
             // Already true; intentionally do not rewrite a possibly newer
             // manual stop intent from a late startup task.
             manager.update(

@@ -64,14 +64,7 @@ impl SessionResumeManager {
     }
 }
 
-pub(crate) fn watch_confirmed_run(
-    app: &AppHandle,
-    runtime: &MihomoRuntime,
-    settings: &AppSettings,
-) {
-    let Some((_, started)) = runtime.running_identity() else {
-        return;
-    };
+pub(crate) fn watch_confirmed_run(app: &AppHandle, started: DateTime<Utc>, settings: &AppSettings) {
     let Ok(persistent) = AppStorage::from_app(app).and_then(|s| s.state()) else {
         return;
     };
