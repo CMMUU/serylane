@@ -1314,6 +1314,9 @@ async fn set_network_mode_with_permit(
     }
     app.state::<ConnectionFeedback>().invalidate(app);
     if mode == NetworkMode::Tun {
+        #[cfg(target_os = "macos")]
+        let helper = session_resume::mode_helper_status().await.map_err(dto)?;
+        #[cfg(not(target_os = "macos"))]
         let helper = tun_service::status();
         if !helper.ready() {
             return Err(dto(AppError::Platform(helper.message)));

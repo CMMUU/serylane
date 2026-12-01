@@ -672,6 +672,9 @@ fn transition_steps(before: NetworkMode, after: NetworkMode, transition: &Transi
 }
 
 async fn check_tun(app: &AppHandle, _stopping_previous: bool) -> Result<(), AppErrorDto> {
+    #[cfg(target_os = "macos")]
+    let mut helper = session_resume::mode_helper_status().await.map_err(dto)?;
+    #[cfg(not(target_os = "macos"))]
     let mut helper = crate::read_tun_helper_status().await?;
     if cfg!(target_os = "macos") && helper.state == TunHelperState::NotInstalled {
         helper = tauri::async_runtime::spawn_blocking(tun_service::install)

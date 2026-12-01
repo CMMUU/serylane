@@ -512,7 +512,36 @@ async fn restore_attempt(app: &AppHandle, plan: &ResumePlan) -> bool {
 
 // Only Checking is transient. Approval, incompatible versions and failures
 // pause with their own explanation; no install/repair/elevation is attempted.
-async fn wait_for_tun_readiness<F, Fut>(mut read: F, budget: Duration) -> AppResult<()>
+async fn wait_for_tun_readiness<F, Fut>(read: F, budget: Duration) -> AppResult<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = AppResult<crate::tun_service::TunHelperStatus>>,
+{
+    let status = settled_helper_status(read, budget).await?;
+    if status.ready() {
+        Ok(())
+    } else {
+        Err(AppError::Platform(status.message))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn mode_helper_status() -> AppResult<crate::tun_service::TunHelperStatus> {
+    settled_helper_status(
+        || async {
+            tauri::async_runtime::spawn_blocking(crate::tun_service::status)
+                .await
+                .map_err(|_| AppError::Platform("辅助服务状态读取未完成，请稍后核对".into()))
+        },
+        Duration::from_secs(8),
+    )
+    .await
+}
+
+async fn settled_helper_status<F, Fut>(
+    mut read: F,
+    budget: Duration,
+) -> AppResult<crate::tun_service::TunHelperStatus>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = AppResult<crate::tun_service::TunHelperStatus>>,
@@ -525,13 +554,12 @@ where
                 AppError::Platform("等待辅助服务启动超时，请在设置中核对服务状态".into())
             })??;
         match status.state {
-            crate::tun_service::TunHelperState::Ready => return Ok(()),
             crate::tun_service::TunHelperState::Checking => {
                 tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_millis(200)))
                     .await
                     .map_err(|_| AppError::Platform("辅助服务仍在初始化，请稍后手动启动".into()))?;
             }
-            _ => return Err(AppError::Platform(status.message)),
+            _ => return Ok(status),
         }
     }
 }
@@ -580,6 +608,22 @@ mod tests {
             state,
             message: "fixture service status".into(),
             ..crate::tun_service::TunHelperStatus::unsupported("fixture")
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_mode_preflight_preserves_actionable_terminal_states() {
+        use crate::tun_service::TunHelperState::*;
+        for terminal in [Ready, RequiresApproval, NeedsRepair, InvalidInstallation] {
+            let mut observed = [Checking, terminal].into_iter();
+            let settled = settled_helper_status(
+                || std::future::ready(Ok(helper_status(observed.next().expect("no extra probes")))),
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            assert_eq!(settled.state, terminal);
+            assert!(observed.next().is_none());
         }
     }
 
