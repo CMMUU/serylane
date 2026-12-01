@@ -1,5 +1,6 @@
 use super::codesign;
 use super::device::Device;
+use super::lifecycle::{awake_time, LeaseWindow};
 use super::protocol::*;
 use super::proxy_preferences::ProxyLease;
 use super::xpc::*;
@@ -16,10 +17,11 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 const ROOT_RUNTIME_BASE: &str = "/Library/Application Support/com.cmmuu.mihomodesktop/tun-runtime";
-const LEASE_TIMEOUT: Duration = Duration::from_secs(18);
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(120);
 const SEED_ASSETS: &[&str] = &[
     "GeoSite.dat",
@@ -43,7 +45,7 @@ struct HelperRuntime {
     delegated: Option<DelegatedTun>,
     owner_uid: Option<u32>,
     lease: Option<String>,
-    last_heartbeat: Option<Instant>,
+    last_heartbeat: Option<LeaseWindow>,
     version: Option<String>,
     config_path: Option<PathBuf>,
     last_error: Option<String>,
@@ -319,7 +321,7 @@ fn runtime_open_device(uid: u32, lease: String, ipv6: bool) -> Result<OwnedFd, S
     });
     guard.owner_uid = Some(uid);
     guard.lease = Some(lease);
-    guard.last_heartbeat = Some(Instant::now());
+    guard.last_heartbeat = Some(LeaseWindow::new(awake_time()));
     guard.last_error = None;
     Ok(fd)
 }
@@ -418,7 +420,7 @@ fn runtime_start(uid: u32, source: &[u8], lease: String) -> Result<(), String> {
     guard.child = Some(child);
     guard.owner_uid = Some(uid);
     guard.lease = Some(lease.clone());
-    guard.last_heartbeat = Some(Instant::now());
+    guard.last_heartbeat = Some(LeaseWindow::new(awake_time()));
     guard.last_error = None;
     guard.push_log("info", "helper", &format!("特权 Mihomo 已启动，PID {pid}"));
     drop(guard);
@@ -459,7 +461,7 @@ fn runtime_heartbeat(uid: u32, lease: &str) -> Result<(), String> {
     if guard.owner_uid != Some(uid) || guard.lease.as_deref() != Some(lease) {
         return Err("TUN lease 已失效".to_string());
     }
-    guard.last_heartbeat = Some(Instant::now());
+    guard.last_heartbeat = Some(LeaseWindow::new(awake_time()));
     Ok(())
 }
 
@@ -645,11 +647,19 @@ fn start_watchdog() {
             continue;
         };
         guard.refresh_child();
+        let now = awake_time();
         if guard.has_session()
             && guard
                 .last_heartbeat
-                .is_some_and(|heartbeat| heartbeat.elapsed() > LEASE_TIMEOUT)
+                .as_mut()
+                .is_some_and(|window| window.expired(now))
         {
+            let silence = guard
+                .last_heartbeat
+                .map(|w| w.silence(now).as_secs())
+                .unwrap_or_default();
+            let detail = format!("TUN 租约连续未收到心跳（清醒时间 {silence} 秒），回收本会话");
+            guard.push_log("error", "helper", &detail);
             if let Some(process) = guard
                 .delegated
                 .as_ref()

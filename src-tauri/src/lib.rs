@@ -556,6 +556,9 @@ async fn start_active_with_permit(
         let _ = state.stop(Some(app));
         return Err(dto(error));
     }
+    #[cfg(target_os = "macos")]
+    app.state::<session_resume::SessionResumeManager>()
+        .renew_crash_budget();
     Ok(state.status(Some(app)))
 }
 
@@ -570,6 +573,8 @@ async fn start_runtime_for_settings(
     let result = start_runtime_inner(app, state, settings, automatic_proxy).await;
     match &result {
         Ok(()) => {
+            #[cfg(target_os = "macos")]
+            session_resume::watch_confirmed_run(app, state, settings);
             feedback.advance(app, operation, ConnectionPhase::Enabled);
             if settings.network_mode != NetworkMode::Tun {
                 feedback.probe(app, operation, settings.clone());
@@ -626,30 +631,19 @@ async fn start_runtime_inner(
     if settings.network_mode == NetworkMode::Tun {
         runtime::validate_source(app, &effective.yaml).map_err(dto)?;
     }
-    #[cfg(target_os = "macos")]
-    let device_source = if settings.network_mode == NetworkMode::Tun
-        || (settings.network_mode == NetworkMode::SystemProxy && tun_service::status().ready())
-    {
-        let mut tun = settings.clone();
-        tun.network_mode = NetworkMode::Tun;
-        active_effective_config(app, &tun)
-            .ok()
-            .map(|effective| effective.yaml)
-    } else {
-        None
-    };
     app.state::<session_resume::SessionResumeManager>()
         .while_open(|| {
             storage.mark_clean_shutdown(false)?;
             #[cfg(target_os = "macos")]
-            if let Some(tun_source) = device_source {
-                if let Ok(status) = state.start_with_device(app, &effective.yaml, &tun_source) {
+            if settings.network_mode == NetworkMode::Tun {
+                // Only an explicitly requested tunnel may borrow an interface.
+                if let Ok(status) = state.start_with_device(app, &effective.yaml) {
                     return Ok(status);
                 }
                 app_log::record(
                     1,
                     app_log::Area::Runtime,
-                    "TUN 热切换会话准备未完成，使用单模式启动",
+                    "TUN 接口委托未就绪，按原 TUN 模式启动",
                 );
             }
             if settings.network_mode == NetworkMode::Tun {
@@ -1136,6 +1130,9 @@ fn stop_runtime_with_permit(
                 platform::verify_profile_deletion_cleanup(app)?;
             }
             storage.set_desired_running(false)?;
+            #[cfg(target_os = "macos")]
+            app.state::<session_resume::SessionResumeManager>()
+                .reset_crash_budget();
             app_log::record(
                 0,
                 app_log::Area::Runtime,
@@ -1235,150 +1232,6 @@ async fn set_delegated_route(app: &AppHandle, enabled: bool) -> Result<(), AppEr
     .map_err(dto)
 }
 
-#[cfg(target_os = "macos")]
-fn set_delegated_system_proxy(
-    app: &AppHandle,
-    enabled: bool,
-    port: u16,
-) -> Result<(), AppErrorDto> {
-    app.state::<session_resume::SessionResumeManager>()
-        .while_open(|| {
-            if enabled {
-                // The mode transaction restores both the route and this
-                // lease together. Enabling already saves the native snapshot.
-                platform::enable_system_proxy(app, port)?;
-                platform::verify_system_proxy_for_app(app, port)
-            } else {
-                platform::restore_system_proxy(app).map(|_| ())
-            }
-        })
-        .map_err(dto)
-}
-
-#[cfg(target_os = "macos")]
-async fn switch_delegated_system_proxy(
-    app: &AppHandle,
-    enabled: bool,
-    port: u16,
-) -> Result<(), AppErrorDto> {
-    let handle = app.clone();
-    tokio::task::spawn_blocking(move || set_delegated_system_proxy(&handle, enabled, port))
-        .await
-        .map_err(|error| dto(AppError::Runtime(error.to_string())))?
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) async fn try_delegated_switch(
-    app: &AppHandle,
-    runtime: &MihomoRuntime,
-    from: NetworkMode,
-    to: NetworkMode,
-) -> Result<bool, AppErrorDto> {
-    if !matches!(
-        (from, to),
-        (NetworkMode::SystemProxy, NetworkMode::Tun) | (NetworkMode::Tun, NetworkMode::SystemProxy)
-    ) || runtime.running_identity().is_none()
-    {
-        return Ok(false);
-    }
-    let Some(device) = runtime.device_config() else {
-        return Ok(false);
-    };
-    let storage = AppStorage::from_app(app).map_err(dto)?;
-    let previous = storage.settings().map_err(dto)?;
-    let was_system_proxy = previous.network_mode == NetworkMode::SystemProxy
-        && platform::checked_status(app).map_err(dto)?.active;
-    let mut next = previous.clone();
-    next.network_mode = to;
-    let build = |settings: &AppSettings| {
-        let effective = active_effective_config(app, settings)?;
-        runtime::with_device_config(&effective.yaml, &device)
-    };
-    let new_source = build(&next).map_err(dto)?;
-    let old_source = build(&previous).map_err(dto)?;
-    let api = MihomoApiClient::new(&next).map_err(dto)?;
-    let feedback = app.state::<ConnectionFeedback>();
-    let operation = feedback.begin(app, to, ConnectionPhase::Applying);
-    let tun = to == NetworkMode::Tun;
-    let mut report = None;
-    let port = next.mixed_port;
-    let attempt = async {
-        if new_source != old_source {
-            api.reload_config(&new_source).await.map_err(dto)?;
-        }
-        ensure_delegated_tun(&api, runtime).await?;
-        if tun {
-            set_delegated_route(app, true).await?;
-            switch_delegated_system_proxy(app, false, port).await?;
-            feedback.advance(app, operation, ConnectionPhase::TunInternet);
-            report = Some(
-                network_safety::verify_tun_startup(|_, retrying| {
-                    feedback.tun_attempt(app, operation, retrying);
-                })
-                .await
-                .map_err(|error| {
-                    dto(AppError::TunStartup {
-                        stage: error::TunStage::Internet,
-                        retryable: error.retryable(),
-                        detail: error.to_string(),
-                    })
-                })?,
-            );
-        } else {
-            switch_delegated_system_proxy(app, true, port).await?;
-            set_delegated_route(app, false).await?;
-        }
-        app.state::<session_resume::SessionResumeManager>()
-            .while_open(|| storage.save_settings(&next))
-            .map_err(dto)
-    }
-    .await;
-    if let Err(mut error) = attempt {
-        let manager = app.state::<session_resume::SessionResumeManager>();
-        if !manager.is_shutting_down() {
-            let (proxy, route) = if tun {
-                let proxy = if was_system_proxy {
-                    switch_delegated_system_proxy(app, true, port).await
-                } else {
-                    Ok(())
-                };
-                (proxy, set_delegated_route(app, false).await)
-            } else {
-                let route = set_delegated_route(app, true).await;
-                (switch_delegated_system_proxy(app, false, port).await, route)
-            };
-            let config = if new_source != old_source {
-                api.reload_config(&old_source).await.map_err(dto)
-            } else {
-                Ok(())
-            };
-            let saved = manager
-                .while_open(|| storage.save_settings(&previous))
-                .map_err(dto);
-            for restore in [proxy, route, config, saved]
-                .into_iter()
-                .filter_map(Result::err)
-            {
-                error
-                    .user_message
-                    .details
-                    .push_str(&format!("\n恢复原模式失败：{}", restore.message));
-            }
-        }
-        feedback.fail(app, operation, &error);
-        return Err(error);
-    }
-    feedback.advance(app, operation, ConnectionPhase::Enabled);
-    if let Some(report) = report {
-        feedback.tun_report(app, operation, &report);
-        let _ = app.emit("network-safety-report", &report);
-        feedback.probe_tun_diagnostics(app, operation, next, report);
-    } else {
-        feedback.probe(app, operation, next);
-    }
-    Ok(true)
-}
-
 #[tauri::command]
 async fn set_network_mode(
     app: AppHandle,
@@ -1398,10 +1251,6 @@ async fn set_network_mode_with_permit(
 ) -> Result<PublicAppSettings, AppErrorDto> {
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let current = storage.settings().map_err(dto)?;
-    #[cfg(target_os = "macos")]
-    if try_delegated_switch(app, state, current.network_mode, mode).await? {
-        return Ok(PublicAppSettings::from(&storage.settings().map_err(dto)?));
-    }
     if state.running_identity().is_some() {
         if !can_switch_without_restart(current.network_mode, mode) {
             return Err(dto(AppError::Conflict(
@@ -1439,6 +1288,8 @@ async fn set_network_mode_with_permit(
             });
         return match result {
             Ok(settings) => {
+                #[cfg(target_os = "macos")]
+                session_resume::watch_confirmed_run(app, state, &settings);
                 feedback.advance(app, operation, ConnectionPhase::Enabled);
                 feedback.probe(app, operation, settings.clone());
                 Ok(PublicAppSettings::from(&settings))
@@ -2165,6 +2016,8 @@ pub fn run() {
                     })
                     .build(app)?;
             }
+            #[cfg(target_os = "macos")]
+            session_resume::start_monitor(app.handle().clone());
             app.state::<GlobalTrafficMonitor>()
                 .start(app.handle().clone(), settings.show_global_traffic);
             let _ = app

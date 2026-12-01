@@ -123,10 +123,9 @@ impl MihomoRuntime {
         &self,
         app: &AppHandle,
         source: &str,
-        tun_source: &str,
     ) -> AppResult<RuntimeStatus> {
-        let base: serde_yaml::Value = serde_yaml::from_str(tun_source)
-            .map_err(|error| AppError::Config(error.to_string()))?;
+        let base: serde_yaml::Value =
+            serde_yaml::from_str(source).map_err(|error| AppError::Config(error.to_string()))?;
         let mut device = base
             .get("tun")
             .cloned()
@@ -257,7 +256,9 @@ impl MihomoRuntime {
     ) -> AppResult<RuntimeStatus> {
         let binary = resolve_binary(Some(app))
             .ok_or_else(|| AppError::Runtime("未找到 Mihomo sidecar".to_string()))?;
-        preflight_ports(source)?;
+        let ports = preflight_ports(source)?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = ports;
         let profile_dir = runtime_directory(app)?;
         let config_path = profile_dir.join("active.yaml");
         write_private_file(&config_path, source.as_bytes())?;
@@ -299,7 +300,8 @@ impl MihomoRuntime {
         *lock(&self.child, "child")? = Some(child);
         #[cfg(target_os = "macos")]
         {
-            *lock(&self.tun_ports, "TUN proxy ports")? = None;
+            *lock(&self.tun_ports, "TUN proxy ports")? =
+                descriptor.map(|_| TunPorts::Running(ports));
         }
         *lock(&self.binary_path, "binary path")? = Some(binary);
         *lock(&self.binary_version, "binary version")? = version;
@@ -494,7 +496,8 @@ impl MihomoRuntime {
             .ok()
             .is_some_and(|lease| lease.is_some());
         if tun_active {
-            pid = self.tun_pid.lock().ok().and_then(|value| *value);
+            let privileged = self.tun_pid.lock().ok().and_then(|value| *value);
+            pid = pid.or(privileged);
             let heartbeat_error = self
                 .tun_heartbeat_state
                 .lock()
@@ -506,7 +509,7 @@ impl MihomoRuntime {
                 }
                 phase = RuntimePhase::Crashed;
                 self.set_phase(phase);
-            } else {
+            } else if privileged.is_some() && phase != RuntimePhase::Crashed {
                 phase = RuntimePhase::Running;
             }
         }
@@ -624,6 +627,23 @@ impl MihomoRuntime {
         Some((pid, started))
     }
 
+    /// Reap only our local child; never infer a crash from an empty PID or
+    /// perform an XPC or connectivity probe in the supervisor's polling path.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn crashed_run(&self, started: DateTime<Utc>) -> bool {
+        if self.started_at.lock().ok().and_then(|v| *v) != Some(started) {
+            return false;
+        }
+        let _ = self.is_running();
+        self.phase
+            .lock()
+            .is_ok_and(|phase| *phase == RuntimePhase::Crashed)
+            || self
+                .tun_heartbeat_state
+                .lock()
+                .is_ok_and(|state| state.error.is_some())
+    }
+
     pub fn clear_logs(&self) {
         if let Ok(mut logs) = self.logs.lock() {
             logs.clear();
@@ -650,8 +670,9 @@ impl MihomoRuntime {
                 Some(exit) => {
                     *child_guard = None;
                     self.set_phase(RuntimePhase::Crashed);
-                    *lock(&self.last_error, "last error")? =
-                        Some(format!("Mihomo exited with {exit}"));
+                    let message = format!("Mihomo exited with {exit}");
+                    self.push_log("error", "runtime", message.clone());
+                    *lock(&self.last_error, "last error")? = Some(message);
                     Ok(false)
                 }
                 None => Ok(true),
@@ -684,6 +705,9 @@ impl MihomoRuntime {
         };
         std::thread::spawn(move || {
             let mut failures = 0_u8;
+            #[cfg(target_os = "macos")]
+            let mut silence =
+                tun_service::lifecycle::LeaseWindow::new(tun_service::lifecycle::awake_time());
             while !stop.load(Ordering::Acquire) {
                 std::thread::sleep(std::time::Duration::from_secs(4));
                 if stop.load(Ordering::Acquire) {
@@ -696,10 +720,22 @@ impl MihomoRuntime {
                     break;
                 }
                 match result {
-                    Ok(()) => failures = 0,
+                    Ok(()) => {
+                        failures = 0;
+                        #[cfg(target_os = "macos")]
+                        {
+                            silence = tun_service::lifecycle::LeaseWindow::new(
+                                tun_service::lifecycle::awake_time(),
+                            );
+                        }
+                    }
                     Err(error) => {
                         failures = failures.saturating_add(1);
-                        if failures >= 3 {
+                        #[cfg(target_os = "macos")]
+                        let expired = silence.expired(tun_service::lifecycle::awake_time());
+                        #[cfg(not(target_os = "macos"))]
+                        let expired = true;
+                        if failures >= 3 && expired {
                             let current = heartbeat_state.lock().is_ok_and(|mut state| {
                                 state.fail_if_current(
                                     generation,
@@ -1591,6 +1627,35 @@ mod tests {
             ),
             Err(AppError::Conflict(_))
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn clean_exit_of_owned_child_is_a_crash_only_for_its_confirmed_run() {
+        let runtime = MihomoRuntime::default();
+        let started = chrono::Utc::now();
+        *runtime.started_at.lock().unwrap() = Some(started);
+        *runtime.child.lock().unwrap() = Some(Command::new("/usr/bin/true").spawn().unwrap());
+        runtime.set_phase(RuntimePhase::Running);
+        // No real helper RPC: simulate remaining lease bookkeeping after exit.
+        *runtime.tun_lease.lock().unwrap() = Some("fixture".into());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !runtime.crashed_run(started) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runtime.status(None).phase, RuntimePhase::Crashed);
+        assert!(runtime
+            .last_error
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains("0"));
+        assert!(!runtime.crashed_run(started + chrono::Duration::seconds(1)));
+        runtime.tun_lease.lock().unwrap().take();
+        runtime.stop(None).unwrap();
+        assert!(!runtime.crashed_run(started));
     }
 
     #[test]

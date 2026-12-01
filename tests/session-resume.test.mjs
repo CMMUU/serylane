@@ -14,6 +14,14 @@ const subscriptionSource = ts.transpileModule(read("src/subscription-cards.ts"),
 }).outputText;
 const { newestSubscriptionStatus, synchronizedProfiles } = await import(`data:text/javascript;base64,${Buffer.from(subscriptionSource).toString("base64")}`);
 
+test("in-session crash backoff is cancellable and not described as an offline login", () => {
+  const waiting = { unexpectedExit: true, phase: "waiting_network", message: "2s" };
+  assert.deepEqual(sessionResumePresentation(waiting), { busy: true, visible: true, title: "正在恢复代理", message: "2s" });
+  assert.equal(canStopSession("crashed", waiting, null), true);
+  assert.equal(sessionResumePresentation({ ...waiting, phase: "paused" }).title, "意外退出后未恢复");
+  assert.equal(sessionResumePresentation({ ...waiting, unexpectedExit: false }).title, "等待网络恢复");
+});
+
 test("startup modes preserve legacy intent and unrelated settings", () => {
   const legacy = { launchAtLogin: false, silentStartup: true, restoreLastSession: false, networkMode: "tun", controllerPort: 9090 };
   assert.equal(startupModeFromSettings(legacy), "manual");

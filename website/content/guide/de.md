@@ -29,6 +29,8 @@ Ab v0.7.51 wählen neue Nutzer die Oberflächensprache vor dem Aufrufen der Haup
 
 Ein bereiter Helfer belegt keine Verkehrsübernahme. Prüfe den Modus und eine echte Verbindung.
 
+Unter macOS öffnet der Systemproxy keinen Tunnel, auch nicht bei freigegebenem Hilfsdienst oder aktivem Domain-Routing. Beim Wechsel zu oder aus TUN wird der Kern ersetzt; Downloads oder Modell-Streams müssen sich eventuell neu verbinden. Nach einem unerwarteten Ende prüft Serylane die bisherigen Einstellungen und versucht die Wiederherstellung höchstens dreimal. Mit „Stopp“ brechen Sie ab.
+
 ## Abonnements verwalten
 <!-- anchor: subscriptions -->
 

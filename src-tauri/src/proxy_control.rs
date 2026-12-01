@@ -804,12 +804,6 @@ async fn perform_network(app: &AppHandle, request: Request) -> Result<Expected, 
         error.user_message.action = "profiles".into();
         return Err(error);
     }
-    #[cfg(target_os = "macos")]
-    if let Request::Switch { mode } = request {
-        if crate::try_delegated_switch(app, &core, before, mode).await? {
-            return Ok(Expected::Active(mode));
-        }
-    }
     let system_active = before == NetworkMode::SystemProxy
         && phase == RuntimePhase::Running
         && crate::system_proxy_status(app.clone()).await?.active;

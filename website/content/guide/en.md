@@ -29,6 +29,8 @@ Starting in v0.7.51, new users choose an interface language before entering Sery
 
 Helper readiness is not evidence of traffic takeover. Check the selected mode and an actual connection; stop the proxy when finished. Network mode controls how traffic enters the core, while Rule, Global, and Direct modes control what happens next.
 
+On macOS, System Proxy does not open a tunnel, even with an approved helper or domain routing enabled. Switching into or out of TUN replaces the core; ongoing downloads or model streams may need to reconnect. If the core exits unexpectedly, Serylane checks that the original settings still apply and tries to recover up to three times. Choose Stop to cancel.
+
 ## Manage subscriptions
 <!-- anchor: subscriptions -->
 

@@ -29,6 +29,8 @@ A partir de v0.7.51, los usuarios nuevos eligen el idioma de la interfaz antes d
 
 Que el asistente esté listo no demuestra que el tráfico pase por TUN. Comprueba el modo y una conexión real.
 
+En macOS, el proxy del sistema no abre un túnel, ni siquiera con el servicio auxiliar autorizado o el enrutamiento por dominio activo. Al entrar o salir de TUN se reemplaza el núcleo; las descargas o los flujos del modelo pueden necesitar reconectarse. Si el núcleo se cierra de forma inesperada, Serylane comprueba los ajustes e intenta recuperarlo hasta tres veces. Pulsa Detener para cancelar.
+
 ## Gestionar suscripciones
 <!-- anchor: subscriptions -->
 

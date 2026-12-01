@@ -29,6 +29,8 @@ Récupérez la version stable vérifiée sur le [site officiel](https://serylane
 
 Un auxiliaire prêt ne prouve pas que le trafic entre dans le tunnel. Vérifiez le mode et une connexion réelle.
 
+Sous macOS, le proxy système n’ouvre pas de tunnel, même si le service auxiliaire est autorisé ou si le routage par domaine est actif. Passer au mode TUN ou le quitter remplace le moteur ; les téléchargements ou les flux du modèle peuvent devoir se reconnecter. Après un arrêt inattendu, Serylane vérifie les réglages et tente la reprise trois fois au maximum. Cliquez sur Arrêter pour annuler.
+
 ## Gérer les abonnements
 <!-- anchor: subscriptions -->
 

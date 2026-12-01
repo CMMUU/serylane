@@ -10,6 +10,11 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Notify;
 
+#[cfg(target_os = "macos")]
+mod crash;
+#[cfg(target_os = "macos")]
+pub(crate) use crash::{start_monitor, watch_confirmed_run};
+
 #[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResumePhase {
@@ -25,6 +30,7 @@ pub enum ResumePhase {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionResumeStatus {
+    pub unexpected_exit: bool,
     pub phase: ResumePhase,
     pub message: String,
 }
@@ -43,10 +49,13 @@ pub struct SessionResumeManager {
     // Serialize the short process/proxy transitions against final cleanup. A
     // shutdown must not stop first and then let an in-flight start spawn again.
     runtime_transition: Mutex<()>,
+    #[cfg(target_os = "macos")]
+    crash: Mutex<crash::Supervisor>,
 }
 
 #[derive(Clone)]
 struct ResumePlan {
+    in_session: bool,
     generation: u64,
     settings: AppSettings,
     persistent: PersistentAppState,
@@ -54,13 +63,14 @@ struct ResumePlan {
 
 impl ResumePlan {
     fn matches(&self, settings: &AppSettings, state: &PersistentAppState) -> bool {
-        settings.restore_last_session
+        (self.in_session || settings.restore_last_session)
             && state.desired_running
             && self.persistent.active_profile_id == state.active_profile_id
             && self.persistent.active_revision_id == state.active_revision_id
             && self.settings.network_mode == settings.network_mode
             && self.settings.mixed_port == settings.mixed_port
             && self.settings.controller_port == settings.controller_port
+            && self.settings.controller_secret == settings.controller_secret
     }
 }
 
@@ -70,6 +80,7 @@ impl SessionResumeManager {
             .lock()
             .map(|state| state.status.clone())
             .unwrap_or(SessionResumeStatus {
+                unexpected_exit: false,
                 phase: ResumePhase::Paused,
                 message: "无法读取启动恢复状态，请手动启动。".into(),
             })
@@ -115,10 +126,12 @@ impl SessionResumeManager {
             (ResumePhase::Pending, "正在准备恢复上次的代理设置。")
         };
         state.status = SessionResumeStatus {
+            unexpected_exit: false,
             phase,
             message: message.into(),
         };
         (phase == ResumePhase::Pending).then(|| ResumePlan {
+            in_session: false,
             generation: state.generation,
             settings: settings.clone(),
             persistent: persistent.clone(),
@@ -138,7 +151,8 @@ impl SessionResumeManager {
             if state.generation != generation || self.shutting_down.load(Ordering::Acquire) {
                 return;
             }
-            state.status = SessionResumeStatus { phase, message };
+            state.status.phase = phase;
+            state.status.message = message;
         }
         self.emit(app);
     }
@@ -154,6 +168,7 @@ impl SessionResumeManager {
             );
             state.generation = state.generation.wrapping_add(1);
             state.status = SessionResumeStatus {
+                unexpected_exit: false,
                 phase: ResumePhase::Idle,
                 message: "当前运行状态由手动操作控制。".into(),
             };

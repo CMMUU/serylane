@@ -146,6 +146,7 @@ export type StartupStatus = {
 };
 
 export type SessionResumeStatus = {
+  unexpectedExit?: boolean;
   phase: "idle" | "pending" | "restoring" | "waiting_network" | "restored" | "paused";
   message: string;
 };

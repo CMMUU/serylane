@@ -29,6 +29,8 @@ A partir da v0.7.51, novos usuários escolhem o idioma da interface antes de ent
 
 O auxiliar pronto não comprova que o tráfego entrou no túnel. Confira o modo e uma conexão real.
 
+No macOS, o proxy do sistema não abre um túnel, mesmo com o auxiliar autorizado ou o roteamento por domínio ativado. Entrar ou sair do TUN substitui o núcleo; downloads e fluxos do modelo podem precisar se reconectar. Se o núcleo encerrar inesperadamente, o Serylane verifica as configurações e tenta recuperá-lo até três vezes. Selecione Parar para cancelar.
+
 ## Gerenciar assinaturas
 <!-- anchor: subscriptions -->
 
