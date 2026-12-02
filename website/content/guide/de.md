@@ -34,7 +34,9 @@ Unter macOS öffnet der Systemproxy keinen Tunnel, auch nicht bei freigegebenem 
 ## Abonnements verwalten
 <!-- anchor: subscriptions -->
 
-Aktualisiere eine Karte oder alle Abonnements. Nutzung und Konfiguration werden separat aktualisiert; bei Fehlern bleibt die letzte nutzbare Konfiguration erhalten. Bearbeite eine Karte über Mehr oder per Rechtsklick und aktualisiere nach einem URL-Wechsel. Prüfe bei Fehlern den Downloadpfad und ob der Link eine Mihomo-Abonnement-URL statt einer Kontoseite ist.
+Die Tabelle zeigt pro Abonnement Name, Knotenzahl, Datenverbrauch und Kontingent, Ablaufdatum, letztes Konfigurationsupdate und Aktionen. Nur das aktive Abonnement ist hervorgehoben. Ist ein lokales YAML-Profil aktiv, ist keine Zeile markiert. Fehlende Anbieterangaben sind keine Nullwerte.
+
+Aktualisiere eine Zeile über das Aktualisierungssymbol oder alle Abonnements zusammen. Unter ⋯ findest du Details, Bearbeiten, Versionen und Löschen; ein Rechtsklick öffnet das Bearbeitungsmenü. Auf schmalen Fenstern ausgeblendete Spalten bleiben in den Details sichtbar. Verbrauch und Konfiguration werden separat aktualisiert. Bei Fehlern bleibt die letzte nutzbare Konfiguration erhalten. Aktualisiere nach einem URL-Wechsel und prüfe bei Importfehlern den Mihomo-/Clash-Meta-Abonnementlink und den Downloadpfad.
 
 ## Knoten manuell wählen oder AI-Proxy verwenden
 <!-- anchor: nodes -->

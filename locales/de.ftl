@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = Keine Flow Information bereitgestellt
 ui-2db8c99ab257e6 = , wirksam nach Aktiv
 ui-2dc17918398131 = Steuerschnittstellenanschluss
 ui-2e1de6a4fedd2b = Updates bereits im Gange
-ui-2e582dda0963fc = Refresh abgeschlossen: { $p1 } fehlgeschlagen, siehe entsprechende Karten; { $p2 } Konfigurationen aktualisiert
+ui-2e582dda0963fc = Aktualisierung abgeschlossen: { $p1 } fehlgeschlagen. Prüfen Sie die betreffenden Abonnements. { $p2 } Konfigurationen aktualisiert.
 ui-2e7389ce3f7aba = Überprüfung des Routenzustands...
 ui-2e8f03b8d714d6 = Versionsnummer der Benutzerregel erreicht Maximum
 ui-2e9a9f1dff1fa2 = Regelmäßige Mittel
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = Kein Neustart: { $p1 }. Einstellungen prüfen und manu
 ui-core-recovery-external = Systemproxy geändert; aktuelle Einstellungen beibehalten
 ui-core-recovery-intent = Gewünschter Zustand oder Konfiguration geändert
 ui-core-recovery-session = Die ursprüngliche Sitzung hat sich geändert
+
+# Compact subscription table
+ui-sub-table-usage = Datenverbrauch
+ui-sub-table-actions = Aktionen
+ui-sub-table-refresh = { $name } aktualisieren
+ui-sub-table-more = Details und weitere Aktionen für { $name }
+ui-sub-table-applying = Wird ausgewählt…
+ui-sub-table-verify = Auswahl übermittelt. Aktualisieren Sie die Liste, um das aktive Abonnement zu prüfen.

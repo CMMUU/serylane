@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = No flow information provided
 ui-2db8c99ab257e6 = فعالة بعد أن ننشط
 ui-2dc17918398131 = واجهة المراقبة
 ui-2e1de6a4fedd2b = التحديثات الجارية بالفعل
-ui-2e582dda0963fc = تم الانتهاء من عملية التجديد: فشل { $p1 }، انظر البطاقات المقابلة؛ استكمال { $p2 } تشكيلة
+ui-2e582dda0963fc = اكتمل التحديث. عدد الإخفاقات: { $p1 }؛ راجع الاشتراكات المعنية. عدد الإعدادات المحدّثة: { $p2 }.
 ui-2e7389ce3f7aba = التحقق من حالة الطريق...
 ui-2e8f03b8d714d6 = رقم صيغة قاعدة المستخدمين بلغ الحد الأقصى
 ui-2e9a9f1dff1fa2 = الموارد العادية
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = لم تتم إعادة التشغيل: { $p1 }. تحق
 ui-core-recovery-external = تغيّر وكيل النظام؛ تم الاحتفاظ بالإعدادات الحالية
 ui-core-recovery-intent = تغيّرت الحالة المطلوبة أو الإعدادات
 ui-core-recovery-session = تغيّرت الجلسة الأصلية
+
+# Compact subscription table
+ui-sub-table-usage = استهلاك البيانات
+ui-sub-table-actions = الإجراءات
+ui-sub-table-refresh = تحديث { $name }
+ui-sub-table-more = تفاصيل { $name } وإجراءات أخرى
+ui-sub-table-applying = جارٍ الاختيار…
+ui-sub-table-verify = أُرسل طلب الاختيار. حدّث القائمة للتحقق من الاشتراك النشط.

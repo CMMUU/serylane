@@ -758,9 +758,10 @@ async function syntheticTaskStep(task: SubscriptionTask | null, phase: Subscript
   await new Promise(resolve=>window.setTimeout(resolve,delay));
   if (task?.errorCode === "CANCELLED") throw ruleError("SUBSCRIPTION_ERROR","已取消订阅任务，原有配置未改变。");
 }
-const subscriptionScenarios = new Set(["default", "cards", "empty", ...subscriptionImportScenarios]);
+const subscriptionScenarios = new Set(["default", "cards", "table", "empty", ...subscriptionImportScenarios]);
 let subscriptionImportScenario: string | null = null;
 let subscriptionScenarioRevision = 0;
+let tableSnapshotSerial = 0;
 let subscriptionImportBusy = false;
 let subscriptionImportSequence = 0;
 let subscriptionImportResult: unknown = null;
@@ -772,6 +773,7 @@ const idleSubscriptionOpenAiTask = (): OpenAiPolicyTask => ({ running: false, pr
 let subscriptionImportOpenAiTask = idleSubscriptionOpenAiTask();
 const subscriptionSamples = new Map<string, {
   metadata: SubscriptionMetadata;
+  nodeCount?: number;
   fetchedAt: string;
   status?: SubscriptionStatus;
 }>();
@@ -783,7 +785,7 @@ function subscriptions(): SubscriptionOverview[] {
   return profiles.filter(profile => profile.source.type === "remote_subscription").map(profile => {
     const sample = subscriptionSamples.get(profile.id);
     return {
-      profile: structuredClone(profile), summary: structuredClone(summary), revisionCount: 1,
+      profile: structuredClone(profile), summary: { ...structuredClone(summary), nodeCount: sample?.nodeCount ?? summary.nodeCount }, revisionCount: 1,
       latestFetchedAt: sample?.fetchedAt ?? stamp,
       latestMetadata: structuredClone(sample?.metadata ?? metadata),
       latestValidation: structuredClone(validation), active: profile.id === activeProfileId,
@@ -848,6 +850,26 @@ function subscriptionScenario(scenario: string) {
         },
       });
     });
+  }
+  if (scenario === "table") {
+    // In-memory state for the table comparison, never a proxy command.
+    if (!previewQuery.has("runtimeScenario")) {
+      fixtureRuntimeMode = "system_proxy"; fixtureRuntimePhase = "running"; fixtureSystemProxyActive = true;
+    }
+    const names = ["工作线路", "日常主线", "旅行备用", "家庭共享", "临时订阅"];
+    const today = new Date();
+    const gib = 1024 ** 3;
+    profiles = names.map((name, i) => {
+      const p = makeProfile("fixture-table-" + i, name, false);
+      p.openaiPolicy.autoMaintain = i < 2;
+      const at = new Date(today); at.setDate(at.getDate() - [0,0,1,1,3][i]); at.setHours([9,9,21,20,8][i], [36,42,18,5,30][i],0,0);
+      const time = at.toISOString();
+      const usage = i === 4 ? null : {uploadBytes: 0, downloadBytes: [23,38,6,12][i] * gib, totalBytes: [100,100,50,80][i] * gib,
+        expiresAt: Math.floor(new Date(today.getFullYear()+1,[3,5,2,8][i],[18,30,15,20][i],12).getTime() / 1000)};
+      subscriptionSamples.set(p.id,{nodeCount:[42,30,18,24,12][i],metadata:{...metadata,usage},fetchedAt:time,status:{checkedAt:time,lastError:null,usage,usageUpdatedAt:usage?time:null}});
+      return p;
+    });
+    activeProfileId = profiles[1].id;
   }
   if (previewQuery.get("localYaml") === "1") {
     const local = makeProfile("fixture-local", "保留的本地 YAML（合成）", false);
@@ -1124,6 +1146,18 @@ mockIPC(async (command, payload) => {
 async function fixtureInvoke(command: string, payload: InvokeArgs | undefined) {
   if (command === "app_lifecycle_status") return { generation: 0, phase: "open" };
   const args = payloadRecord(payload);
+  if (command === "app_locale") return {preference: "zh-Hans", language: "zh-Hans", formatLocale: "zh-CN"};
+  // This scenario renders the real subscription view (including the shared toolbar).
+  // Only implement its snapshot read; no real control or networking call is permitted.
+  if (command === "proxy_control_status" && previewQuery.get("subscriptionScenario") === "table") {
+    const running = fixtureRuntimePhase === "running", active = running && fixtureSystemProxyActive;
+    return {
+      serial: ++tableSnapshotSerial, completed: 0, busy: null,
+      network: { state: active ? "system_proxy" : running ? "local_only" : "closed", label: active ? "系统代理运行中" : running ? "仅本地端口运行" : "已关闭", message: "", active, systemProxyActive: active, tunActive: false },
+      route: { active: false, enabled: false, label: "路由", message: "", readyToToggle: false },
+      canStart: !running, canStop: running, canSwitch: true, tunSupported: previewPlatform !== "linux", tunHint: "", detail: "",
+    } satisfies import("../../src/api").ProxyControlSnapshot;
+  }
   if (command === 'run_connectivity_diagnostic_step') {
     const stage = String(args.stage) as DiagnosticStage;
     if (!['local_proxy', 'controller', 'http_proxy'].includes(stage)) throw new Error('FIXTURE_ONLY: 未知诊断步骤');
@@ -1350,6 +1384,7 @@ async function fixtureInvoke(command: string, payload: InvokeArgs | undefined) {
       const failed = profile.id === "fixture-stale";
       subscriptionSamples.set(profile.id, {
         metadata: structuredClone(previous?.metadata ?? metadata),
+        nodeCount: previous?.nodeCount,
         fetchedAt: failed ? previous?.fetchedAt ?? stamp : checkedAt,
         status: {
           checkedAt, lastError: failed ? fixtureSubscriptionError : null, usage,

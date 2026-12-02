@@ -1,0 +1,115 @@
+// Run against a loopback Vite server and its synthetic bridge only.
+// Set PLAYWRIGHT_MODULE and PLAYWRIGHT_EXECUTABLE for a preinstalled browser.
+import assert from "node:assert/strict";
+import { mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+const port = Number(process.argv[2]);
+assert.ok(Number.isInteger(port) && port > 1023 && port < 65536, "Pass the isolated fixture server port");
+const origin = "http://127.0.0.1:" + port, output = process.argv[3];
+if (output) await mkdir(output,{recursive:true});
+const {chromium} = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const browser = await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_EXECUTABLE || undefined});
+const page = await browser.newPage({viewport:{width:1376,height:830},locale:"zh-CN"});
+page.setDefaultTimeout(7500);
+const faults=[], escaped=[];
+page.on("pageerror", e=>faults.push(e.message));
+await page.route("**/*",route => {
+  if (new URL(route.request().url()).origin === origin) return route.continue();
+  escaped.push(route.request().url()); return route.abort();
+});
+const row = id=>page.locator('tr[data-subscription-id="'+id+'"]');
+const q = n=>"fixture-table-"+n, active = () => page.locator("tr.subscription-row[aria-current=true]");
+const callCounts=()=>page.evaluate(()=>JSON.parse(document.documentElement.dataset.fixtureSubscriptionsCalls));
+const act=(id,action)=>row(id).locator('[data-subscription-action="'+action+'"]');
+const open=async (scenario,extra="")=>{
+  await page.goto(origin+"/tests/fixtures/theme-preview.html?view=subscriptions&presentation=1&platform=macos&subscriptionScenario="+scenario+extra);
+  await page.locator(".subscription-row").first().waitFor();
+};
+const shot=async label=>{if(output)await page.locator("#app").screenshot({path:join(output,label+".png"),animations:"disabled"})};
+const headers=()=>page.locator(".subscription-table thead th:visible").allTextContents();
+try {
+  await open("table","&localYaml=1");
+  assert.equal(await page.locator(".subscription-row").count(),5);
+  assert.deepEqual(await headers(),["订阅名称","节点","流量用量","到期时间","最近更新","操作"]);
+  assert.match(await page.locator("#subscription-summary-nodes").innerText(),/126/);
+  assert.equal(await active().getAttribute("data-subscription-id"),q(1));
+  assert.ok(await act(q(1),"activate").isDisabled());
+  assert.equal(await row(q(4)).locator('[role=progressbar]').count(),0);
+  assert.equal(await row(q(4)).locator(".sub-usage-col").innerText(),"未提供");
+  await shot("订阅列表-浅色");
+  const count=await callCounts(), more=act(q(2),"more");
+  await more.click();
+  const details=page.locator("#sub-details-"+q(2));
+  assert.ok(await details.isVisible());assert.match(await details.innerText(),/旅行备用|流量/);
+  await more.focus();await page.evaluate(()=>{window.fixtureHeldButton=document.activeElement;document.querySelector("#subscriptions-refresh-list").click();});
+  await page.waitForFunction(()=>!document.querySelector("#subscriptions-refresh-list")?.hasAttribute("aria-busy"));
+  assert.equal(await more.getAttribute("aria-expanded"),"true");
+  assert.ok(await page.evaluate(()=>window.fixtureHeldButton===document.activeElement && document.activeElement.isConnected));
+  await page.keyboard.press("Escape");assert.ok(await details.isHidden());
+  const postRead = await callCounts();
+  for(const key of ["refresh","activate","delete","create"]) assert.equal(postRead[key],count[key]);
+  console.log("OK six columns, data/unknown, active row, read-only disclosure, focus and refresh");
+  await act(q(0),"refresh").evaluate(btn=>{btn.click();btn.click()});
+  await row(q(0)).locator('.sub-refresh[aria-busy=true]').waitFor();
+  await row(q(0)).locator('.sub-refresh[aria-busy=true]').waitFor({state:"detached"});
+  assert.equal((await callCounts()).refresh,count.refresh+1);
+  assert.match(await row(q(0)).locator(".sub-nodes-col").innerText(),/42/);
+  await act(q(2),"activate").evaluate(btn=>{btn.focus();btn.click();btn.click()});
+  await page.locator('tr.is-active[data-subscription-id="'+q(2)+'"]').waitFor();
+  assert.ok(await act(q(2),"activate").isDisabled());assert.ok(await act(q(1),"activate").isEnabled());
+  assert.equal((await callCounts()).activate,count.activate+1);
+  await row(q(0)).focus();await page.keyboard.press("Shift+F10");
+  const menu=page.getByRole("menuitem");await menu.waitFor();await menu.click();
+  const dlg=page.locator(".subscription-edit-dialog[open]");await dlg.waitFor();
+  const field=dlg.locator("[name=displayName]");await page.waitForFunction(()=>document.querySelector(".subscription-edit-dialog [name=displayName]")?.value==="工作线路");
+  await field.fill("隔离编辑示例");await dlg.locator("button[type=submit]").click();
+  await page.waitForFunction(()=>document.querySelector(".subscription-row .subscription-name")?.textContent==="隔离编辑示例");
+  await dlg.locator("[data-edit-close]").click();
+  assert.equal(await active().getAttribute("data-subscription-id"),q(2));
+  await row(q(0)).click({button:"right"});await menu.waitFor();await page.keyboard.press("Escape");
+  console.log("OK duplicate write prevention, refresh spinner, real selection, keyboard and right-click editing");
+  await act(q(4),"more").click();
+  const del=page.locator("#sub-details-"+q(4)+" [data-subscription-action=delete]");
+  await del.click();await page.locator('[data-confirmation-action=cancel]').click();assert.equal(await row(q(4)).count(),1);
+  await del.click();await page.locator('[data-confirmation-action=confirm]').click();await row(q(4)).waitFor({state:"detached"});
+  await act(q(0),"more").click();
+  await page.locator("#sub-details-"+q(0)+" [data-subscription-action=versions]").click();
+  await page.waitForFunction(()=>document.querySelector("#page-title")?.textContent==="配置");
+  assert.equal(await page.locator("#profile-detail-title").innerText(),"隔离编辑示例");
+  assert.match(await page.locator("#profile-detail").innerText(),/版本记录/);
+  // A local YAML profile is independent of every remote subscription row.
+  await page.locator('#profile-list [data-profile-id="fixture-local"]').click();
+  await page.locator('#profile-detail [data-profile-action="activate"][data-profile-id="fixture-local"]').click();
+  await page.locator('button[data-view=subscriptions]').click();
+  await page.waitForFunction(()=>document.querySelectorAll(".subscription-row").length===4&&!document.querySelector(".subscription-row.is-active"));
+  assert.equal(await active().count(),0);
+  console.log("OK confirmed deletion/cancellation, versions, local YAML without a highlighted subscription");
+  await open("table");
+  await page.setViewportSize({width:840,height:760});
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector("thead .sub-updated-col")).display==="none");
+  await act(q(1),"more").click();await page.locator("#sub-details-"+q(1)).waitFor();
+  assert.match(await page.locator("#sub-details-"+q(1)).innerText(),/最近更新/);
+  await act(q(1),"more").click();await shot("订阅列表-窄窗口");
+  await page.setViewportSize({width:1100,height:800});
+  await page.locator("#fixture-system-dark").evaluate(e=>e.click());
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");await shot("订阅列表-深色");
+  await page.setViewportSize({width:1376,height:830});
+  const langs=JSON.parse(await readFile(new URL("../locales/manifest.json",import.meta.url)));
+  for(const lang of langs){
+    const labels=await page.evaluate(async({id,format})=>{
+      const i=await import("/src/i18n.ts"); i.applyAppLocale({language:id,formatLocale:format,preference:id});
+      return [i.message("ui-sub-table-usage"),i.message("ui-sub-table-actions")];
+    },lang);
+    await page.locator("#subscriptions-refresh-list").click();
+    await page.waitForFunction(labels=>document.querySelector("thead .sub-actions-col")?.textContent===labels[1] && document.querySelector("thead .sub-usage-col")?.textContent===labels[0],labels);
+    assert.equal(await page.locator("html").getAttribute("dir"),lang.direction);
+    assert.equal((await headers()).length,6);
+    assert.ok(await page.locator(".subscription-table").evaluate(t=>t.clientWidth<=t.parentElement.clientWidth+1));
+    assert.ok(await row(q(1)).evaluate(r=>{const cell=r.lastElementChild.getBoundingClientRect();return [...r.querySelectorAll("button")].every(b=>{const v=b.getBoundingClientRect();return v.left>=cell.left-1&&v.right<=cell.right+1;});}));
+    if(lang.direction==="rtl")await shot("订阅列表-RTL");
+  }
+  assert.equal(await page.locator("#fixture-network-mutation-count").textContent(),"0");
+  assert.equal(await page.locator("#fixture-runtime-error-count").textContent(),"0");
+  assert.deepEqual(faults,[]);assert.deepEqual(escaped,[]);
+  console.log("OK narrow window, dark mode and all "+langs.length+" locales including RTL; zero host network mutations");
+}finally{await browser.close()}

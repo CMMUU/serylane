@@ -19,7 +19,7 @@ import "./manual-outbound.css";
 import { manualOutboundMarkup, mountManualOutbound, nodeGridMarkup, type ManualOutboundState } from "./manual-outbound";
 import { aiNodeBlockReason, aiRecoveryMarkup, pausedManualNode, isConfirmedAiChoice, generalGroups, currentNodeMarkup, nodeSelectionMarkup, openAiRecommendations, openAiRecommendationMarkup, type ProxyMap } from "./node-selection";
 import { mountOpenAiCosts, openAiCostsMarkup } from "./openai-costs";
-import { subscriptionCardMarkup, subscriptionRecommendationRanks, newestSubscriptionStatus, synchronizedProfiles } from "./subscription-cards";
+import { subscriptionRowMarkup, subscriptionTableMarkup, subscriptionRecommendationRanks, newestSubscriptionStatus, synchronizedProfiles } from "./subscription-cards";
 import { subscriptionImportMarkup, subscriptionNetworkMarkup, describeSubscriptionImport } from "./subscription-import";
 import { NAV_ITEMS, navigationMarkup, type ViewName } from "./ui";
 import { preferencesMarkup } from "./settings-view";
@@ -196,6 +196,7 @@ let subscriptionDialogRevision = 0;
 let subscriptionImportRevision = 0;
 let viewNavigationRevision = 0;
 const subscriptionRefreshing = new Set<string>();
+let subscriptionActivating: string | null = null;
 let openAiTaskFinishedAt: string | null = null;
 let networkModeSwitching = false;
 let runtimeActionInFlight = false;
@@ -1146,7 +1147,7 @@ function renderSubscriptions() {
   if (!list) return;
   const subscriptions = store.subscriptions;
   if ($("#managed-subscription-panel")?.hasAttribute("open")) renderSubscriptionActivationHint();
-  const active = subscriptions.find((subscription) => subscription.active);
+  const active = subscriptions.find(({ profile }) => profile.id === store.activeProfile?.profile.id);
   const totalNodes = subscriptions.reduce(
     (total, subscription) =>
       total +
@@ -1179,15 +1180,19 @@ function renderSubscriptions() {
     return;
   }
   list.className = "subscription-manager-list";
-  const expanded = new Set(Array.from(list.querySelectorAll<HTMLDetailsElement>(".subscription-more[open]"))
-    .map((details) => details.closest<HTMLElement>("[data-subscription-id]")?.dataset.subscriptionId));
+  const expanded = new Set(Array.from(list.querySelectorAll<HTMLElement>('.sub-more[aria-expanded="true"]'), b => b.dataset.profileId));
+  const focused = document.activeElement instanceof HTMLButtonElement && list.contains(document.activeElement)
+    && document.activeElement.dataset.subscriptionAction === "activate" ? document.activeElement : null;
   const now = Date.now();
   const recommendationRanks = subscriptionRecommendationRanks(subscriptions, now);
-  stableMarkup(list, subscriptions.map((subscription) => subscriptionCardMarkup(
+  stableMarkup(list, subscriptionTableMarkup(subscriptions.map((subscription) => subscriptionRowMarkup(
     { ...subscription, active: subscription.profile.id === store.activeProfile?.profile.id },
     store.openAiTask, now, subscriptionRefreshing.has(subscription.profile.id), recommendationRanks.get(subscription.profile.id),
-    expanded.has(subscription.profile.id),
-  )).join(""));
+    expanded.has(subscription.profile.id), subscriptionActivating,
+  )).join("")));
+  // Native disabled is meaningful for the active row, but must not strand keyboard focus on the document.
+  if (focused?.isConnected && focused.disabled && (document.activeElement === document.body || document.activeElement === focused))
+    focused.closest<HTMLElement>("[data-subscription-id]")?.focus({ preventScroll: true });
 }
 
 function renderSubscriptionActivationHint() {
@@ -2172,7 +2177,7 @@ async function refreshAllSubscriptions() {
         subscriptionRefreshing.delete(id);
       }
     }
-    toast(failed ? `刷新完成：${failed} 个失败，请查看对应卡片；${updated} 个配置有更新` : `订阅检查完成，${updated} 个配置有更新`, failed ? "error" : "success");
+    toast(failed ? `刷新完成：${failed} 个失败，请查看对应订阅；${updated} 个配置有更新` : `订阅检查完成，${updated} 个配置有更新`, failed ? "error" : "success");
   } finally {
     for (const id of subscriptionIds) subscriptionRefreshing.delete(id);
     button.disabled = false;
@@ -2185,7 +2190,16 @@ async function handleSubscriptionAction(target: HTMLElement) {
   const actionName = target.dataset.subscriptionAction;
   const profileId = target.dataset.profileId;
   if (!actionName || !profileId) return;
-  if (subscriptionRefreshing.has(profileId)) return;
+  if (actionName === "more") {
+    const row = target.closest("tbody")?.querySelector<HTMLTableRowElement>(".sub-details-row");
+    if (row && row.id === target.getAttribute("aria-controls")) {
+      row.hidden = !row.hidden;
+      target.setAttribute("aria-expanded", String(!row.hidden));
+    }
+    return;
+  }
+  // The editor owns this action; opening it must not trigger a background list read.
+  if (actionName === "edit" || subscriptionRefreshing.has(profileId) || subscriptionActivating === profileId) return;
   if (actionName === "versions") {
     store.selectedProfile = await api.profileDetails(profileId);
     renderProfiles();
@@ -2207,10 +2221,23 @@ async function handleSubscriptionAction(target: HTMLElement) {
       await action("订阅检查完成，用量以服务商返回信息为准", () => refreshSubscriptionTracked(profileId));
     } finally {
       subscriptionRefreshing.delete(profileId);
+      renderSubscriptions();
     }
   } else if (actionName === "activate") {
-    const activated = await action("", () => api.activateProfile(profileId));
-    if (activated) toast("订阅已激活", "success");
+    if (subscriptionActivating || store.activeProfile?.profile.id === profileId) return;
+    subscriptionActivating = profileId;
+    renderSubscriptions();
+    try {
+      const result = await action("", () => api.activateProfile(profileId));
+      if (result) {
+        // A base read started before the write is not evidence that the new selection is effective.
+        runtimeMutationRevision++;
+        const fresh = await refreshBase();
+        if (fresh && store.activeProfile?.profile.id === profileId) toast("订阅已激活", "success");
+        else toast(message("ui-sub-table-verify") ?? "选用已提交，请刷新列表核对当前订阅。", "info");
+      }
+    } finally { subscriptionActivating = null; renderSubscriptions(); }
+    return;
   } else if (actionName === "delete") {
     if (!await deleteProfileConfirmed(profileId, target)) return;
     toast("订阅删除成功", "success", "top-right");
@@ -3146,6 +3173,13 @@ $("#profile-list")!.addEventListener("click", async (event) => {
 $("#profile-detail")!.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>("[data-profile-action]");
   if (target) void handleProfileAction(target);
+});
+
+$("#subscription-manager-list")!.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.defaultPrevented || !(event.target instanceof Element)) return;
+  const group = event.target.closest("tbody");
+  const button = group?.querySelector<HTMLButtonElement>('.sub-more[aria-expanded="true"]');
+  if (button) { event.preventDefault(); void handleSubscriptionAction(button); button.focus({preventScroll:true}); }
 });
 
 $("#subscription-manager-list")!.addEventListener("click", (event) => {

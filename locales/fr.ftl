@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = Pas d ' information sur le flux
 ui-2db8c99ab257e6 = , efficace après activité
 ui-2dc17918398131 = Port de l'interface de contrôle
 ui-2e1de6a4fedd2b = Mises à jour déjà en cours
-ui-2e582dda0963fc = Actualisation terminée: { $p1 } échoué, voir les cartes correspondantes; { $p2 } configurations mises à jour
+ui-2e582dda0963fc = Actualisation terminée : { $p1 } échec(s). Consultez les abonnements concernés. { $p2 } configuration(s) mise(s) à jour.
 ui-2e7389ce3f7aba = Vérification de l'état de l'itinéraire...
 ui-2e8f03b8d714d6 = Numéro de version de la règle utilisateur atteint maximum
 ui-2e9a9f1dff1fa2 = Ressources ordinaires
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = Pas de redémarrage : { $p1 }. Vérifiez les réglages
 ui-core-recovery-external = Le proxy système a changé ; les réglages actuels sont conservés
 ui-core-recovery-intent = L’état demandé ou la configuration a changé
 ui-core-recovery-session = La session initiale a changé
+
+# Compact subscription table
+ui-sub-table-usage = Données utilisées
+ui-sub-table-actions = Actions
+ui-sub-table-refresh = Actualiser { $name }
+ui-sub-table-more = Détails et autres actions pour { $name }
+ui-sub-table-applying = Sélection…
+ui-sub-table-verify = Sélection envoyée. Actualisez la liste pour vérifier l’abonnement actif.

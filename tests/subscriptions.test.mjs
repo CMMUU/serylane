@@ -5,7 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 
 const read = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
-const { synchronizedProfiles, newestSubscriptionStatus, subscriptionBytes, subscriptionDate, describeSubscriptionUsage, subscriptionCardMarkup, subscriptionRecommendationRanks } = await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(read("subscription-cards.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } }).outputText).toString("base64")}`);
+const { synchronizedProfiles, newestSubscriptionStatus, subscriptionBytes, subscriptionDate, describeSubscriptionUsage, subscriptionRowMarkup, subscriptionTableMarkup, subscriptionUpdatedLabel, subscriptionRecommendationRanks } = await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(read("subscription-cards.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } }).outputText).toString("base64")}`);
 const { subscriptionImportMarkup, describeSubscriptionImport } = await import(`data:text/javascript;base64,${Buffer.from(ts.transpileModule(read("subscription-import.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } }).outputText).toString("base64")}`);
 const now = Date.parse("2026-09-07T00:00:00Z");
 const GiB = 1024 ** 3;
@@ -27,9 +27,9 @@ test("subscription AI ranks use comparable quality and a near-tie backup, indepe
   const legacy = record("legacy", 100, true, 100);
   legacy.profile.openaiPolicy.benchmarkVersion = 1;
   assert.deepEqual([...subscriptionRecommendationRanks([primary, weaker, backup, expired, legacy], now)], [["backup", 1], ["primary", 2], ["weaker", 3]]);
-  const html = subscriptionCardMarkup(backup, null, now, false, 1);
-  assert.match(html, /AI 推荐第 1 名"[^>]*>1\.<\/span><span class="subscription-name">测试订阅/);
-  assert.match(html, /上次筛选 AI 推荐<\/p>/);
+  const html = subscriptionRowMarkup(backup, null, now, false, 1);
+  assert.match(html, /AI 推荐第 1 名"[^>]*>1\.<\/span><span class="subscription-name"[^>]*>测试订阅/);
+  assert.match(html, /上次筛选 AI 推荐第 1 名/);
   assert.match(html, /data-subscription-action="activate"[^>]*>选用/);
   assert.doesNotMatch(html, /aria-current/);
 });
@@ -38,7 +38,7 @@ test("provider upload plus download produce quota and remaining, not response by
   const result = describeSubscriptionUsage(sample(), now);
   assert.equal(result.used, 30 * GiB); assert.equal(result.remaining, 70 * GiB);
   assert.equal(result.progress, 30); assert.equal(result.expired, false);
-  const card = subscriptionCardMarkup(subscription(), null, now);
+  const card = subscriptionRowMarkup(subscription(), null, now);
   assert.match(card, /30 GiB/); assert.match(card, /100 GiB/); assert.match(card, /4 KiB · 3 个版本/);
 });
 test("zero is a real usage value while missing, negative and unsafe numbers stay unknown", () => {
@@ -48,7 +48,7 @@ test("zero is a real usage value while missing, negative and unsafe numbers stay
   assert.equal(describeSubscriptionUsage(sample({ downloadBytes: null }), now).used, null);
 });
 test("used / total quota is compact and periodic observations cannot apply or switch configuration", () => {
-  const card = subscriptionCardMarkup(subscription(), null, now);
+  const card = subscriptionRowMarkup(subscription(), null, now);
   assert.match(card, /剩余 70 GiB/);
   assert.match(card, /已用 <strong>30 GiB<\/strong> \/ 100 GiB/);
   assert.match(card, /每 5 分钟直接检查订阅用量/);
@@ -62,7 +62,7 @@ test("unknown or zero allowance never claims unlimited nor draws a made-up perce
     const record = subscription(); record.status.usage.totalBytes = totalBytes;
     const result = describeSubscriptionUsage(record.status.usage, now);
     assert.equal(result.percent, null); assert.equal(result.remaining, null);
-    const card = subscriptionCardMarkup(record, null, now);
+    const card = subscriptionRowMarkup(record, null, now);
     assert.doesNotMatch(card, /role="progressbar"|不限量|无限/); assert.match(card, /额度未提供/);
   }
 });
@@ -77,7 +77,7 @@ test("expiry uses Unix seconds, zero is unknown, and exact expiration is expired
 });
 test("checked-at and usage sample time remain distinct after a metadata-less refresh", () => {
   const record = subscription(); record.status.usageUpdatedAt = "2026-09-01T00:00:00Z";
-  const card = subscriptionCardMarkup(record, null, now);
+  const card = subscriptionRowMarkup(record, null, now);
   assert.match(card, /本次检查未获取新用量，保留上次采样/);
   assert.match(card, /最近用量检查/); assert.match(card, /用量采样/);
 });
@@ -86,44 +86,44 @@ test("a newer configuration observation does not make an unchanged quota sample 
   record.status.checkedAt = "2026-09-08T00:00:00Z";
   record.status.config = { checkedAt: record.status.checkedAt, lastError: null };
   record.status.quota = { checkedAt: record.status.usageUpdatedAt, lastError: null };
-  const card = subscriptionCardMarkup(record, null, now);
+  const card = subscriptionRowMarkup(record, null, now);
   assert.doesNotMatch(card, /用量沿用上次采样|本次检查未获取新用量/);
   record.status.quota.checkedAt = record.status.checkedAt;
-  assert.match(subscriptionCardMarkup(record, null, now), /用量沿用上次采样/);
+  assert.match(subscriptionRowMarkup(record, null, now), /用量沿用上次采样/);
 });
 test("historical profiles without usage stay unknown rather than borrowing response bytes", () => {
   const record = subscription(); delete record.status;
-  const card = subscriptionCardMarkup(record, null, now);
+  const card = subscriptionRowMarkup(record, null, now);
   assert.match(card, /流量信息未提供/); assert.doesNotMatch(card, /role="progressbar"/);
   assert.match(card, /刷新订阅以获取用量/);
 });
 test("current configuration nodes and provider counts are not advertised as usable nodes", () => {
-  const card = subscriptionCardMarkup(subscription(), null, now);
+  const card = subscriptionRowMarkup(subscription(), null, now);
   assert.match(card, /12 节点 · 2 提供器/); assert.doesNotMatch(card, /14 个可用|连接成功|健康|无限/);
   assert.match(card, /已选用/); assert.match(card, /配置校验通过/);
 });
 test("host/name/id and error content are escaped; no remote thumbnails or fake subscription URL", () => {
   const record = subscription(); record.profile.displayName = '<img src=x onerror="alert(1)">'; record.profile.id = '" onclick="bad';
   record.profile.source.host = '<script>bad</script>'; record.status.lastError = '<b>HTTP 403</b>';
-  const card = subscriptionCardMarkup(record, null, now);
+  const card = subscriptionRowMarkup(record, null, now);
   assert.doesNotMatch(card, /<img|<script| onclick="|https:\/\/|token=/);
   assert.match(card, /&lt;img/); assert.match(card, /上次订阅检查未完成 · &lt;b&gt;HTTP 403/);
 });
 test("all real subscription actions remain available and selecting an active profile is disabled", () => {
-  const card = subscriptionCardMarkup(subscription(), null, now);
+  const card = subscriptionRowMarkup(subscription(), null, now);
   for (const action of ["refresh", "activate", "versions", "delete", "openai-generate"]) assert.match(card, new RegExp(`data-subscription-action="${action}"`));
   assert.match(card, /data-subscription-action="activate"[^>]*disabled/);
-  assert.match(card, /<details class="subscription-more"/);
+  assert.match(card, /aria-expanded="false" aria-controls="sub-details-fixture-only"/);
   const main = read("main.ts"); assert.match(main, /停止并删除当前配置/); assert.doesNotMatch(main, /请先激活其他订阅后再删除/); assert.match(main, /deleteProfileConfirmed/);
 });
 test("running disaster recovery generation keeps cancel action and blocks competing generation", () => {
   const task = { profileId: "fixture-only", running: true, completed: 1, total: 3 };
-  assert.match(subscriptionCardMarkup(subscription(), task, now), /data-subscription-action="openai-cancel"/);
-  assert.match(subscriptionCardMarkup(subscription(), { ...task, profileId: "other" }, now), /data-subscription-action="openai-generate"[^>]*disabled/);
+  assert.match(subscriptionRowMarkup(subscription(), task, now), /data-subscription-action="openai-cancel"/);
+  assert.match(subscriptionRowMarkup(subscription(), { ...task, profileId: "other" }, now), /data-subscription-action="openai-generate"[^>]*disabled/);
 });
-test("compact cards use glass tokens, readable type and responsive columns without tiny labels", () => {
+test("native table uses glass tokens, readable type and responsive columns without tiny labels", () => {
   const css = read("subscription-cards.css");
-  assert.match(css, /repeat\(2, minmax\(0,1fr\)\)/); assert.match(css, /@container subscriptions/);
+  assert.match(css, /\.subscription-table[^}]+table-layout: fixed/); assert.doesNotMatch(css, /\.subscription-manager-list\s*\{[^}]*repeat\(2/); assert.match(css, /@container subscriptions/);
   assert.match(css, /prefers-reduced-transparency/); assert.match(css, /forced-colors/);
   assert.doesNotMatch(css, /font-size:\s*(?:[0-9]|1[012])px/);
 });
@@ -372,21 +372,21 @@ test("real subscription DTO preserves the friendly cause through the import cont
     assert.doesNotMatch(f.element("#managed-subscription-import-status").textContent, /private technical detail/);
   }
 });
-test("normal card folds secondary facts but retains visible failure and expiry", () => {
-  const card = subscriptionCardMarkup(subscription(), null, now);
+test("compact row folds secondary facts but retains visible failure and expiry", () => {
+  const card = subscriptionRowMarkup(subscription(), null, now);
   const [compact, more] = card.split('<div class="subscription-more-body">');
   assert.doesNotMatch(compact, /每 5 分钟|上传|下载|配置校验通过|最近用量检查/);
   assert.match(more, /每 5 分钟|上传|配置校验通过/);
-  assert.match(compact, /到期时间[\s\S]*配置更新/);
+  assert.match(compact, /class="sub-expiry-col">[^<]+<\/td><td class="sub-updated-col">[^<]+<\/td>/);
   const record = subscription(); record.status.lastError = "连接失败";
-  const [failureSummary, failureDetails] = subscriptionCardMarkup(record, null, now).split('<div class="subscription-more-body">');
+  const [failureSummary, failureDetails] = subscriptionRowMarkup(record, null, now).split('<div class="subscription-more-body">');
   assert.match(failureSummary, /上次订阅检查未完成/);
   assert.doesNotMatch(failureSummary, /连接失败/);
   assert.match(failureDetails, /连接失败/);
 });
-test("expanded state is rendered without closing and reopening a live details element", () => {
-  assert.match(subscriptionCardMarkup(subscription(), null, now, false, undefined, true), /<details class="subscription-more" open>/);
-  assert.match(subscriptionCardMarkup(subscription(), null, now), /tabindex="0"/);
+test("expanded state survives a refresh with the same keyed row and disclosure", () => {
+  assert.match(subscriptionRowMarkup(subscription(), null, now, false, undefined, true), /aria-expanded="true" aria-controls="sub-details-fixture-only"/);
+  assert.match(subscriptionRowMarkup(subscription(), null, now), /tabindex="0"/);
   const main = read("main.ts");
   assert.match(main, /expanded\.has\(subscription\.profile\.id\)/);
   assert.doesNotMatch(main, /details\.open = expanded\.has/);
@@ -398,37 +398,108 @@ test("configuration remote records follow subscriptions while local YAML remains
   assert.deepEqual(synchronizedProfiles([{...remote, displayName:"stale"}, {id:"deleted",source:{type:"remote_subscription"}}, local], [{profile:remote}]), [remote,local]);
   assert.deepEqual(synchronizedProfiles([remote,local], []), [local]);
 });
-test('only actual selected card is current, independent of order or import focus',()=>{
+test('only actual selected row is current, independent of order or import focus',()=>{
  const rows=[0,1,2].map(i=>({...subscription(),profile:{...subscription().profile,id:`p${i}`},active:i===1}));
  for(const order of [rows,[...rows].reverse()]){
-  const cards=order.map(s=>subscriptionCardMarkup(s,null,now));
+  const cards=order.map(s=>subscriptionRowMarkup(s,null,now));
   assert.equal(cards.filter(c=>c.includes('aria-current="true"')).length,1);
   assert.match(cards[order.findIndex(s=>s.profile.id==='p1')],/is-active/);
   for(const [index,card] of cards.entries())if(order[index].profile.id!=='p1')assert.doesNotMatch(card,/is-active|aria-current="true"/);
  }
- assert.doesNotMatch(subscriptionCardMarkup({...subscription(),active:false},null,now),/is-active/);
+ assert.doesNotMatch(subscriptionRowMarkup({...subscription(),active:false},null,now),/is-active/);
  assert.doesNotMatch(read('main.ts'),/highlightedSubscriptionId|is-imported/);
  assert.match(read('main.ts'),/active: subscription.profile.id === store.activeProfile\?\.profile.id/);
- assert.match(read('subscription-cards.css'),/\.subscription-tile\.is-active/);
+ assert.match(read('subscription-cards.css'),/\.subscription-row\.is-active/);
 });
 
 
 test("configuration failure survives later quota success and stale full-list snapshots", () => {
   const record=subscription();
   record.status={...record.status,config:{requestStartedAt:"2026-10-26T01:00:00Z",checkedAt:"2026-10-26T01:00:15Z",lastError:"订阅请求超时",path:"serylane",attempts:2,elapsedMs:14662},quota:{checkedAt:"2026-10-26T01:05:00Z",lastError:null}};
-  const html=subscriptionCardMarkup(record,null,now);
+  const html=subscriptionRowMarkup(record,null,now);
   assert.match(html,/订阅配置更新未完成/);assert.match(html,/经 Serylane 当前核心/);assert.match(html,/已请求 2 次/);assert.match(html,/14.7 秒/);assert.doesNotMatch(html,/用量信息暂未更新/);
   const merged=newestSubscriptionStatus(record.status,{...record.status,config:{checkedAt:"2026-10-26T00:00:00Z",lastError:null},quota:{checkedAt:"2026-10-26T01:06:00Z",lastError:"用量超时"}});
   assert.equal(merged.config.lastError,"订阅请求超时");assert.equal(merged.quota.lastError,"用量超时");
 });
 test("quota failure is not labelled a failed configuration refresh; both can be shown", () => {
   const record=subscription(); record.status.quota={checkedAt:"2026-10-26T01:00:00Z",lastError:"超时"};
-  let html=subscriptionCardMarkup(record,null,now);assert.match(html,/用量信息暂未更新/);assert.doesNotMatch(html,/订阅配置更新未完成|刷新失败/);
-  record.status.config={checkedAt:"2026-10-26T01:00:00Z",lastError:"配置更新超时"};html=subscriptionCardMarkup(record,null,now);assert.match(html,/用量信息暂未更新/);assert.match(html,/订阅配置更新未完成/);
+  let html=subscriptionRowMarkup(record,null,now);assert.match(html,/用量信息暂未更新/);assert.doesNotMatch(html,/订阅配置更新未完成|刷新失败/);
+  record.status.config={checkedAt:"2026-10-26T01:00:00Z",lastError:"配置更新超时"};html=subscriptionRowMarkup(record,null,now);assert.match(html,/用量信息暂未更新/);assert.match(html,/订阅配置更新未完成/);
 });
 
 test("legacy unclassified failure survives a quota success until a new config check",()=>{
  const record=subscription();record.status.legacyLastError="旧记录超时";record.status.quota={checkedAt:"2026-10-26T00:00:00Z",lastError:null};
- assert.match(subscriptionCardMarkup(record,null,now),/旧记录超时/);
- record.status.config={checkedAt:"2026-10-26T00:01:00Z",lastError:null};assert.doesNotMatch(subscriptionCardMarkup(record,null,now),/旧记录超时/);
+ assert.match(subscriptionRowMarkup(record,null,now),/旧记录超时/);
+ record.status.config={checkedAt:"2026-10-26T00:01:00Z",lastError:null};assert.doesNotMatch(subscriptionRowMarkup(record,null,now),/旧记录超时/);
+});
+
+test("subscriptions render one six-column table with accessible controls and stable ownership", () => {
+  const row = subscriptionRowMarkup(subscription(), null, now);
+  const html = subscriptionTableMarkup(row);
+  assert.equal((html.match(/<th scope="col"/g) ?? []).length, 6);
+  assert.equal((html.match(/<th scope="row"/g) ?? []).length, 1);
+  assert.match(html, /<tbody data-render-key="sub:fixture-only" data-subscription-group="fixture-only">/);
+  assert.match(row, /aria-controls="sub-details-fixture-only"/);
+  assert.match(row, /class="sub-details-row" id="sub-details-fixture-only" hidden/);
+  assert.match(row, /data-subscription-action="refresh"[^>]*aria-label="[^"]+"/);
+  assert.match(row, /data-subscription-action="more"[^>]*aria-label="[^"]+"/);
+  assert.match(row, />30 \/ 100 GiB</);
+  assert.match(row, />30%<\/span>/);
+  const open = subscriptionRowMarkup(subscription(), null, now, false, undefined, true);
+  assert.match(open, /class="sub-details-row" id="sub-details-fixture-only">/);
+  const busy = subscriptionRowMarkup(subscription(), null, now, true);
+  assert.match(busy, /data-subscription-action="refresh"[^>]*aria-disabled="true"[^>]*aria-busy="true"/);
+  const waiting = subscriptionRowMarkup({...subscription(),active:false}, null, now, false, undefined, false, "fixture-only");
+  assert.match(waiting, /data-subscription-action="activate"[^>]*aria-busy="true"/);
+});
+
+test("unknown, zero, overage and maintenance keep their real meanings in the compact row", () => {
+  const r = subscription(); r.summary = null; delete r.status; r.profile.openaiPolicy.autoMaintain = true;
+  const compact = () => subscriptionRowMarkup(r, null, now).split('<tr class="sub-details-row"')[0];
+  assert.match(compact(), /自动维护/); assert.match(compact(), /class="sub-nodes-col">—</);
+  assert.match(compact(), /class="sub-allowance">未提供</); assert.doesNotMatch(compact(), /role="progressbar"|0%/);
+  r.status = {usage:sample({uploadBytes:0,downloadBytes:0})};
+  assert.match(compact(), /0 B \/ 100 GiB/); assert.match(compact(), />0%<\/span>/);
+  r.status.usage = sample({downloadBytes:120*GiB});
+  assert.match(compact(), />122%<\/span>/); assert.match(compact(), /aria-valuenow="100.00"/);
+  assert.match(compact(), /额度已用尽/);
+  assert.match(subscriptionUpdatedLabel("invalid",now), /尚未记录/);
+  const ref = new Date(2026,11,2,12).getTime();
+  assert.match(subscriptionUpdatedLabel(new Date(2026,11,2,9,42).toISOString(),ref), /今天 09:42/);
+  assert.match(subscriptionUpdatedLabel(new Date(2026,11,1,21,18).toISOString(),ref), /昨天 21:18/);
+});
+
+test("selection is single-flight, never optimistic, and only confirmed by a fresh read of the same ID", async () => {
+  const source = ts.createSourceFile("main.ts", read("main.ts"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const fn = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === "handleSubscriptionAction");
+  const code = ts.transpileModule(fn.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+  for (const outcome of ["confirmed", "mismatch", "unread", "rejected"]) {
+    let finish, calls = 0, reads = 0;
+    const notices = [], profile = id => ({profile: {id}});
+    const ctx = vm.createContext({ ...localeFixture, subscriptionActivating: null, subscriptionRefreshing: new Set(),
+      runtimeMutationRevision: 10, store: { activeProfile: profile("old") }, renderSubscriptions() {},
+      action: async (_message, f) => f(), api: { activateProfile: () => { calls++; return new Promise(r => {finish = r;}); } },
+      refreshBase: async () => { reads++; if (outcome === "confirmed") ctx.store.activeProfile = profile("new"); return outcome !== "unread"; },
+      toast: (...v) => notices.push(v), message: () => undefined,
+    });
+    vm.runInContext(code, ctx);
+    const click = id => ctx.handleSubscriptionAction({dataset: {profileId:id, subscriptionAction:"activate"}});
+    await click("old");
+    const work = click("new");
+    await Promise.all([click("new"),click("other")]);
+    assert.equal(calls,1); assert.equal(ctx.store.activeProfile.profile.id,"old"); assert.equal(notices.length,0);
+    finish(outcome === "rejected" ? null : profile("new")); await work;
+    assert.equal(reads,outcome === "rejected" ? 0 : 1);
+    assert.equal(ctx.runtimeMutationRevision,outcome === "rejected" ? 10 : 11);
+    assert.equal(ctx.subscriptionActivating,null);
+    assert.equal(notices.at(-1)?.[1],outcome === "confirmed" ? "success" : outcome === "rejected" ? undefined : "info");
+  }
+});
+
+test("the browser fixture includes the production first-run language shell before loading the app", () => {
+  const file = p => readFileSync(new URL(p, import.meta.url), "utf8");
+  const shell = html => html.match(/<main id="language-setup"[\s\S]*?<\/main>/)?.[0];
+  const required = shell(file("../index.html"));
+  assert.ok(required?.includes('id="language-setup-form"'));
+  assert.equal(shell(file("./fixtures/theme-preview.html")),required);
 });

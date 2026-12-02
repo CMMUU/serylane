@@ -34,7 +34,9 @@ Sous macOS, le proxy système n’ouvre pas de tunnel, même si le service auxil
 ## Gérer les abonnements
 <!-- anchor: subscriptions -->
 
-Actualisez une carte ou tous les abonnements. Les quotas et la configuration sont actualisés séparément ; en cas d’échec, la dernière configuration utilisable est conservée. Modifiez une carte par le menu Plus ou le clic droit, puis actualisez après un changement d’URL. Si l’import échoue, vérifiez le lien Mihomo ou Clash Meta et le chemin de téléchargement utilisé.
+Chaque ligne présente un abonnement : nom, nombre de nœuds, consommation et quota, expiration, dernière mise à jour de la configuration et actions. Seul l’abonnement actif est surligné. Si un profil YAML local est actif, aucune ligne ne l’est. Une valeur non fournie par le service ne signifie pas zéro.
+
+Actualisez une ligne avec son icône ou tous les abonnements à la fois. Ouvrez ⋯ pour voir les détails, modifier, consulter les versions ou supprimer ; un clic droit permet aussi de modifier. Les détails reprennent les colonnes masquées dans une fenêtre étroite. Consommation et configuration sont actualisées séparément. En cas d’échec, la dernière configuration utilisable est conservée. Actualisez après un changement d’URL ; en cas d’erreur d’importation, vérifiez le lien Mihomo / Clash Meta et le chemin de téléchargement.
 
 ## Sélection manuelle et proxy AI
 <!-- anchor: nodes -->

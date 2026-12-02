@@ -1,4 +1,4 @@
-import { formatLocale } from "./i18n";
+import { formatLocale, localizeText, message } from "./i18n";
 import type { OpenAiPolicyTask, SubscriptionOverview, SubscriptionUsage, SubscriptionStatus, ProfileRecord } from "./types";
 
 // A delayed full-page read must not replace a newer background quota event.
@@ -50,6 +50,7 @@ export function describeSubscriptionUsage(usage: SubscriptionUsage | null | unde
   return {
     upload, download, total, used, quota, percent, remaining, expired, exhausted,
     progress: percent === null ? null : Math.max(0, Math.min(100, percent)),
+    expiryDate: validExpiry,
     expires: validExpiry ? new Intl.DateTimeFormat(formatLocale(), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(validExpiry) : "服务商未提供有效时间",
     state: exhausted ? "额度已用尽" : percent !== null && percent >= 90 ? "额度即将用尽" : used === null || quota === null ? "用量信息不完整" : "剩余流量",
   };
@@ -103,7 +104,40 @@ export function subscriptionRecommendationRanks(subscriptions: SubscriptionOverv
   return ranks;
 }
 
-export function subscriptionCardMarkup(subscription: SubscriptionOverview, task: OpenAiPolicyTask | null, now = Date.now(), refreshing = false, recommendationRank?: number, expanded = false): string {
+// Row data and its optional details share one keyed tbody. The order never implies selection.
+const text = (value: string) => escape(localizeText(value));
+const label = (id: string, fallback: string, name?: string) =>
+  escape(message(id, name === undefined ? undefined : { name }) ?? fallback);
+const notProvided = () => text("未提供");
+
+export function subscriptionUpdatedLabel(value: string | null | undefined, now: number): string {
+  const ms = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(ms)) return localizeText("尚未记录");
+  const date = new Date(ms), today = new Date(now), yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const day = date.toDateString() === today.toDateString() ? 0 : date.toDateString() === yesterday.toDateString() ? -1 : null;
+  if (day === null) return subscriptionDate(value);
+  const locale = formatLocale();
+  return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(day, "day") + " " +
+    new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+}
+
+export function subscriptionTableMarkup(rows: string): string {
+  return `<table class="subscription-table" aria-labelledby="subscription-list-title" data-render-key="subscription-table">
+    <thead><tr>
+      <th scope="col" class="sub-name-col">${text("订阅名称")}</th>
+      <th scope="col" class="sub-nodes-col">${text("节点")}</th>
+      <th scope="col" class="sub-usage-col">${label("ui-sub-table-usage", "流量用量")}</th>
+      <th scope="col" class="sub-expiry-col">${text("到期时间")}</th>
+      <th scope="col" class="sub-updated-col">${text("最近更新")}</th>
+      <th scope="col" class="sub-actions-col">${label("ui-sub-table-actions", "操作")}</th>
+    </tr></thead>${rows}</table>`;
+}
+
+const refreshIcon = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M20 5v5h-5"/><path d="M20 10a8 8 0 1 0 .1 4"/></svg>';
+const moreIcon = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
+
+export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: OpenAiPolicyTask | null, now = Date.now(), refreshing = false, recommendationRank?: number, expanded = false, activatingId: string | null = null): string {
   const { profile, summary, latestMetadata, latestValidation, status } = subscription;
   const usageData = status?.usage ?? latestMetadata?.usage;
   const usage = describeSubscriptionUsage(usageData, now);
@@ -124,56 +158,62 @@ export function subscriptionCardMarkup(subscription: SubscriptionOverview, task:
   const observation = notices.heading ?? (noCurrentSample ? "用量沿用上次采样" : sampleAt ? `用量采样 ${subscriptionDate(sampleAt)}` : usageData ? "尚无用量采样时间" : "流量信息未提供");
   const observationTone = notices.tone ?? (noCurrentSample ? "warning" : null);
   const remaining = usageData ? usage.state === "剩余流量" ? `剩余 ${subscriptionBytes(usage.remaining)}` : usage.state : "";
-  const progress = usage.progress === null
-    ? '<div class="subscription-usage-track is-unknown" aria-hidden="true"></div>'
-    : `<div class="subscription-usage-track" role="progressbar" aria-label="${escape(profile.displayName)} 套餐流量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usage.progress.toFixed(2)}" aria-valuetext="已用 ${subscriptionBytes(usage.used)}，总额度 ${subscriptionBytes(usage.quota)}${usage.exhausted ? "，额度已用尽" : ""}" data-i18n-aria-label="ui-48193e8c0fba75"><span style="width:${usage.progress.toFixed(2)}%"></span></div>`;
-  const id = escape(profile.id);
-  const button = (action: string, label: string, extra = "") => `<button type="button" class="button button-quiet${action === "delete" ? " button-danger" : ""}" data-subscription-action="${action}" data-profile-id="${id}" ${refreshing ? "disabled" : extra}>${escape(refreshing && action === "refresh" ? "刷新中…" : label)}</button>`;
-  const recommendation = recommendationRank ? `<span class="subscription-recommendation-rank" title="上次筛选 AI 推荐第 ${recommendationRank} 名" data-i18n-title="ui-7ed29ed34f7a1e">${recommendationRank}.</span>` : "";
-  return `<article class="subscription-entry subscription-tile${subscription.active ? " is-active" : ""}${warning ? " has-warning" : ""}" data-render-key="${id}" data-subscription-id="${id}" tabindex="0"${subscription.active ? ' aria-current="true"' : ''}>
-    <div class="subscription-entry-head">
-      <div class="subscription-identity">
-        <h3 title="${escape(profile.displayName)}">${recommendation}<span class="subscription-name">${escape(profile.displayName)}</span></h3>
-        <p><!--i18n:ui-5e4a8b64aa2328-->${mode}模式${summary ? ` · ${summary.nodeCount} 节点` : ""}${recommendationRank ? " · 上次筛选 AI 推荐" : ""}</p>
-      </div>
-      <div class="subscription-quick-actions">${button("refresh", "刷新")}${button("activate", subscription.active ? "已选用" : "选用", subscription.active ? "disabled" : "")}</div>
-    </div>
-    <section class="subscription-usage" aria-label="套餐流量" data-i18n-aria-label="ui-53c84c0becd0c1">
-      <div class="subscription-usage-label">
-        <span><!--i18n:ui-937683da32c11c-->已用 <strong>${subscriptionBytes(usage.used)}</strong> / ${usage.quota === null ? "额度未提供" : subscriptionBytes(usage.quota)}</span>
-        <span>${remaining}</span>
-      </div>
-      ${progress}
-    </section>
-    <dl class="subscription-facts">
-      <div${usage.expired ? ' class="is-expired"' : ""}>
-        <dt>${usage.expired ? "到期时间 · 已到期" : "到期时间"}</dt>
-        <dd>${usage.expires}</dd>
-      </div>
-      <div><dt><!--i18n:ui-3e69a96a31f975-->配置更新</dt><dd>${subscriptionDate(subscription.latestFetchedAt)}</dd></div>
-    </dl>
-    <details class="subscription-more"${expanded ? " open" : ""}>
-      <summary aria-label="${escape(profile.displayName)}，${escape(observation)}，详情与更多操作" data-i18n-aria-label="ui-a72fdf4d5077d9">
-        <span class="subscription-observation${observationTone ? ` is-${observationTone}` : ""}">${escape(observation)}</span>
-        <span class="subscription-more-label"><!--i18n:ui-979a332955c855-->详情<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
-      </summary>
-      <div class="subscription-more-body">
+  const id = escape(profile.id), name = escape(profile.displayName);
+  const detailId = "sub-details-" + encodeURIComponent(profile.id);
+  const activating = activatingId === profile.id;
+  const blocked = refreshing || activating;
+  const button = (action: string, caption: string, extra = "") => `<button type="button" class="button button-quiet${action === "delete" ? " button-danger" : ""}" data-subscription-action="${action}" data-profile-id="${id}" ${blocked ? "disabled" : extra}>${text(caption)}</button>`;
+  const recommendation = recommendationRank ? `<span class="subscription-recommendation-rank" title="${escape(localizeText(`上次筛选 AI 推荐第 ${recommendationRank} 名`))}">${recommendationRank}.</span>` : "";
+  const refreshLabel = refreshing ? text("刷新中…") : label("ui-sub-table-refresh", `刷新 ${profile.displayName}`, profile.displayName);
+  const moreLabel = label("ui-sub-table-more", `${profile.displayName}：详情与更多操作`, profile.displayName);
+  const activateLabel = activating ? label("ui-sub-table-applying", "选用中…") : text(subscription.active ? "已选用" : "选用");
+  const used = subscriptionBytes(usage.used), total = subscriptionBytes(usage.quota);
+  const usedUnit = used.lastIndexOf(" ");
+  const compactUsed = usedUnit > 0 && used.slice(usedUnit) === total.slice(total.lastIndexOf(" ")) ? used.slice(0, usedUnit) : used;
+  const allowance = usage.used === null && usage.quota === null ? notProvided()
+    : `${usage.used === null ? "—" : escape(compactUsed)} / ${usage.quota === null ? text("额度未提供") : escape(total)}`;
+  const percent = usage.percent === null ? null : new Intl.NumberFormat(formatLocale(), { style: "percent", maximumFractionDigits: 0 }).format(usage.percent / 100);
+  const progress = usage.progress === null ? "" : `<div class="sub-progress"><div class="subscription-usage-track" role="progressbar" aria-label="${label("ui-sub-table-usage", "流量用量")}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usage.progress.toFixed(2)}" aria-valuetext="${escape(percent)}"><span style="width:${usage.progress.toFixed(2)}%"></span></div><span>${escape(percent)}</span></div>`;
+  const expiry = usage.expiryDate ? escape(new Intl.DateTimeFormat(formatLocale(), {year:"numeric",month:"2-digit",day:"2-digit"}).format(usage.expiryDate)) : notProvided();
+  const notice = observationTone ? observation : usage.expired ? "到期时间 · 已到期" : usage.exhausted ? "额度已用尽" : null;
+  return `<tbody data-render-key="sub:${id}" data-subscription-group="${id}">
+    <tr class="subscription-row${subscription.active ? " is-active" : ""}${warning ? " has-warning" : ""}" data-subscription-id="${id}" tabindex="0"${subscription.active ? ' aria-current="true"' : ''}>
+      <th scope="row" class="sub-name-col"><div class="sub-name-line">${recommendation}<span class="subscription-name" title="${name}" dir="auto">${name}</span></div>
+        ${profile.openaiPolicy.autoMaintain ? `<small class="sub-auto">${text("自动维护")}</small>` : ""}
+        ${notice ? `<small class="subscription-observation is-${observationTone ?? "warning"}" title="${escape(localizeText(notice))}">${text(notice)}</small>` : ""}
+      </th>
+      <td class="sub-nodes-col">${summary?.nodeCount ?? "—"}</td>
+      <td class="sub-usage-col"><div class="sub-allowance">${allowance}</div>${progress}</td>
+      <td class="sub-expiry-col${usage.expired ? " is-expired" : ""}">${expiry}</td><td class="sub-updated-col">${escape(subscriptionUpdatedLabel(subscription.latestFetchedAt, now))}</td>
+      <td class="sub-actions-col"><div class="subscription-quick-actions">
+        <button type="button" class="button button-quiet sub-activate" title="${activateLabel}" data-subscription-action="activate" data-profile-id="${id}" ${subscription.active ? "disabled" : ""} ${!subscription.active && (activatingId || refreshing) ? 'aria-disabled="true"' : ""} ${activating ? 'aria-busy="true"' : ""}>${activateLabel}</button>
+        <button type="button" class="button sub-icon sub-refresh" data-subscription-action="refresh" data-profile-id="${id}" aria-label="${refreshLabel}" title="${refreshLabel}" ${blocked ? 'aria-disabled="true"' : ''} ${refreshing ? 'aria-busy="true"' : ''}>${refreshIcon}</button>
+        <button type="button" class="button sub-icon sub-more" data-subscription-action="more" data-profile-id="${id}" aria-label="${moreLabel}" title="${moreLabel}" aria-expanded="${expanded}" aria-controls="${detailId}">${moreIcon}</button>
+      </div></td>
+    </tr>
+    <tr class="sub-details-row" id="${detailId}"${expanded ? "" : " hidden"}><td colspan="6"><div class="subscription-more-body">
+        <div class="sub-detail-status"><strong>${name}</strong><span>${text(observation)}</span></div>
+        <dl class="subscription-detail-facts">
+          <div><dt>${text("套餐流量")}</dt><dd>${text("已用")} <strong>${escape(used)}</strong> / ${usage.quota === null ? text("额度未提供") : escape(total)}${remaining ? " · " + text(remaining) : ""}</dd></div>
+          <div><dt>${text("到期时间")}</dt><dd>${text(usage.expires)}</dd></div>
+          <div><dt>${text("最近更新")}</dt><dd>${text(subscriptionDate(subscription.latestFetchedAt))}</dd></div>
+          <div><dt>${text("节点")}</dt><dd>${summary?.nodeCount ?? "—"} · ${text(mode + "模式")}</dd></div>
+        </dl>
         ${notices.markup}
         <dl class="subscription-detail-facts">
           <div><dt><!--i18n:ui-7c4b9fed3f6961-->订阅来源</dt><dd><!--i18n:ui-3b1456c2f5ba41-->${escape(host)} · 凭据已隐藏</dd></div>
-          <div><dt><!--i18n:ui-5c08da81dc7a89-->配置状态</dt><dd>${configuration}${summary ? ` · ${summary.nodeCount} 节点 · ${summary.proxyProviderCount} 提供器` : ""}</dd></div>
+          <div><dt><!--i18n:ui-5c08da81dc7a89-->配置状态</dt><dd>${text(configuration)}${summary ? ` · ${summary.nodeCount} 节点 · ${summary.proxyProviderCount} 提供器` : ""}</dd></div>
           <div><dt><!--i18n:ui-9e07e3c0532d49-->上传</dt><dd>${subscriptionBytes(usage.upload)}</dd></div>
           <div><dt><!--i18n:ui-4673a230616561-->下载</dt><dd>${subscriptionBytes(usage.download)}</dd></div>
           <div><dt><!--i18n:ui-e8d09f5882fc03-->用量采样</dt><dd>${sampleAt ? subscriptionDate(sampleAt) : "尚无采样"}</dd></div>
           <div><dt><!--i18n:ui-f705376719935d-->最近用量检查</dt><dd>${subscriptionDate(usageCheckedAt)}</dd></div>
           <div><dt><!--i18n:ui-1d27f02ed278eb-->配置文件</dt><dd><!--i18n:ui-c1331c9ab08e23-->${subscriptionBytes(latestMetadata?.bytes)} · ${subscription.revisionCount} 个版本</dd></div>
-          <div><dt><!--i18n:ui-7d6a8ae0450f99-->灾备状态</dt><dd>${policyText}${failed ? ` · ${escape(task?.error ?? "请重试")}` : ""}</dd></div>
+          <div><dt><!--i18n:ui-7d6a8ae0450f99-->灾备状态</dt><dd>${text(policyText)}${failed ? ` · ${escape(task?.error ?? "请重试")}` : ""}</dd></div>
         </dl>
-        <p class="subscription-usage-note">${usageNote}</p>
+        <p class="subscription-usage-note">${text(usageNote)}</p>
         <div class="toolbar">${button(generating ? "openai-cancel" : "openai-generate", generating ? `停止生成${taskProgress}` : profile.openaiPolicy.enabled ? "重新生成灾备" : "OpenAI 灾备", task?.running && !taskForProfile ? "disabled" : "")}${button("edit", "编辑信息")}${button("versions", "版本")}${button("delete", "删除")}</div>
-      </div>
-    </details>
-  </article>`;
+      </div></td></tr>
+  </tbody>`;
 }
 
 // The subscription response is the authority for remote profiles; local YAML is independent.

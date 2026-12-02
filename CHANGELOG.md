@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.54 - 2026-12-02
+
+- Compare subscriptions in one table: name, node count, usage, expiry, last configuration update and actions. Missing allowances are not treated as zero.
+- Only the active remote subscription is highlighted. Use a row to select or refresh it, or open its details for editing, versions and deletion. Secondary columns remain available in details on smaller windows.
+
 ## 0.7.53 - 2026-12-01
 
 - On macOS, System Proxy and domain routing no longer reserve a TUN device. Switching across the TUN boundary restarts the core; in-flight connections may reconnect. Failed switches attempt to restore the previous working mode.

@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = 流量資訊未提供
 ui-2db8c99ab257e6 = ，啟用後生效
 ui-2dc17918398131 = 控制介面埠
 ui-2e1de6a4fedd2b = 已有更新操作正在進行
-ui-2e582dda0963fc = 重新整理完成：{ $p1 } 個失敗，請檢視對應卡片；{ $p2 } 個配置有更新
+ui-2e582dda0963fc = 重新整理完成：{ $p1 } 個失敗，請查看對應訂閱；{ $p2 } 個設定已更新
 ui-2e7389ce3f7aba = 正在核對路由狀態…
 ui-2e8f03b8d714d6 = 使用者規則版本號已達到上限
 ui-2e9a9f1dff1fa2 = 規則資源
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = 意外結束後未重新啟動：{ $p1 }。請確認�
 ui-core-recovery-external = 系統代理已變更，保留目前設定
 ui-core-recovery-intent = 啟動設定或組態已變更
 ui-core-recovery-session = 原執行階段已變更
+
+# Compact subscription table
+ui-sub-table-usage = 流量用量
+ui-sub-table-actions = 操作
+ui-sub-table-refresh = 重新整理 { $name }
+ui-sub-table-more = { $name }：詳細資料與更多操作
+ui-sub-table-applying = 正在選用…
+ui-sub-table-verify = 已送出選用要求，請重新整理清單以確認目前的訂閱。
