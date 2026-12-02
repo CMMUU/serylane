@@ -36,10 +36,13 @@ export function mountSubscriptionEditor(list: HTMLElement, services: {
     menu.style.top=`${Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))}px`;
     menu.querySelector('button')!.focus();
   }
-  list.addEventListener('contextmenu',event=>{const card=(event.target as HTMLElement).closest<HTMLElement>('[data-subscription-id]');if(!card)return;event.preventDefault();showMenu(card,event.clientX,event.clientY);});
-  list.addEventListener('keydown',event=>{if(event.key!=='ContextMenu'&&!(event.shiftKey&&event.key==='F10'))return;const card=(event.target as HTMLElement).closest<HTMLElement>('[data-subscription-id]');if(!card)return;event.preventDefault();const r=card.getBoundingClientRect();showMenu(card,r.left+20,r.top+20);});
+  // Detail rows are siblings of their summary, not nested cards. Both belong to the same keyed tbody.
+  const ownerRow = (target: EventTarget | null) => target instanceof Element
+    ? target.closest('tbody[data-subscription-group]')?.querySelector<HTMLElement>('[data-subscription-id]') : null;
+  list.addEventListener('contextmenu', event => {const row=ownerRow(event.target);if(!row)return;event.preventDefault();showMenu(row,event.clientX,event.clientY);});
+  list.addEventListener('keydown', event => {if(event.key!=='ContextMenu'&&!(event.shiftKey&&event.key==='F10'))return;const row=ownerRow(event.target);if(!row)return;event.preventDefault();const r=row.getBoundingClientRect();showMenu(row,r.left+20,r.top+20);});
   list.addEventListener('click',event=>{const target=(event.target as HTMLElement).closest<HTMLElement>('[data-subscription-action="edit"]');if(target?.dataset.profileId)void open(target.dataset.profileId,target);});
-  menu.addEventListener('click',()=>{if(menuId)void open(menuId,returnFocus??undefined);});
+  menu.addEventListener('click',()=>{if(menuId && returnFocus?.isConnected && returnFocus.dataset.subscriptionId===menuId)void open(menuId,returnFocus);else dismissMenu();});
   document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target as Node))dismissMenu();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!menu.hidden){event.preventDefault();dismissMenu();returnFocus?.focus();}});
   document.addEventListener('scroll',dismissMenu,true);

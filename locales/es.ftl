@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = No se proporcionó información sobre la corriente
 ui-2db8c99ab257e6 = , eficaz después de activo
 ui-2dc17918398131 = Puerto de interfaz de control
 ui-2e1de6a4fedd2b = Actualizaciones ya en curso
-ui-2e582dda0963fc = Actualización: { $p1 } falló, ver las tarjetas correspondientes; { $p2 } configuraciones actualizadas
+ui-2e582dda0963fc = Actualización terminada: { $p1 } errores. Revisa las suscripciones afectadas. { $p2 } configuraciones actualizadas.
 ui-2e7389ce3f7aba = Revisando el estado de la ruta...
 ui-2e8f03b8d714d6 = Número de versión de regla de usuario alcanzado máximo
 ui-2e9a9f1dff1fa2 = Recursos ordinarios
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = No se reinició: { $p1 }. Comprueba los ajustes e inic
 ui-core-recovery-external = El proxy del sistema ha cambiado; se conservan los ajustes actuales
 ui-core-recovery-intent = Ha cambiado el estado solicitado o la configuración
 ui-core-recovery-session = La sesión original ha cambiado
+
+# Compact subscription table
+ui-sub-table-usage = Consumo de datos
+ui-sub-table-actions = Acciones
+ui-sub-table-refresh = Actualizar { $name }
+ui-sub-table-more = Detalles y más acciones de { $name }
+ui-sub-table-applying = Seleccionando…
+ui-sub-table-verify = Selección enviada. Actualiza la lista para comprobar la suscripción activa.

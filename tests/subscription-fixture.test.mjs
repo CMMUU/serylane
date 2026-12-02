@@ -73,7 +73,7 @@ function isolated(f) {
 }
 
 test("default/cards/empty fixtures remain fail-closed for subscription creation", async () => {
-  for (const [scenario, count] of [["default", 2], ["cards", 4], ["empty", 0], ["import-unknown", 2]]) {
+  for (const [scenario, count] of [["default", 2], ["cards", 4], ["table", 5], ["empty", 0], ["import-unknown", 2]]) {
     const f = fixture(scenario);
     assert.equal(f.profiles().length, count);
     assert.equal(f.state().enabled, false);

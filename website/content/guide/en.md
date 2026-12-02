@@ -34,7 +34,9 @@ On macOS, System Proxy does not open a tunnel, even with an approved helper or d
 ## Manage subscriptions
 <!-- anchor: subscriptions -->
 
-Refresh an individual card or all subscriptions. Usage and profiles refresh separately; a failed refresh keeps the last usable configuration. Use More or right-click to edit a card, then refresh after changing the URL. For a failed import, make sure the link is a Mihomo or Clash Meta subscription, not an account page, and check the subscription download route and failed stage. A failed selected proxy route does not silently switch to direct.
+Each row shows a subscription’s name, node count, usage and allowance, expiry, last configuration update and actions. Only the active subscription is highlighted. When a local YAML profile is active, no subscription is highlighted. Missing usage or expiry means the provider did not report it, not zero.
+
+Refresh one row or all subscriptions. Open ⋯ for details, editing, versions or deletion; right-click also opens the edit menu. Details include columns hidden on narrow windows. Usage and profiles refresh separately; a failed refresh keeps the last usable configuration. After changing the URL, refresh manually. If an import fails, check the Mihomo / Clash Meta subscription link, download route and failed stage. A failed selected proxy route does not silently switch to direct.
 
 ## Choose nodes manually or use AI Proxy
 <!-- anchor: nodes -->

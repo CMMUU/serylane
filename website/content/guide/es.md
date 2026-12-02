@@ -34,7 +34,9 @@ En macOS, el proxy del sistema no abre un túnel, ni siquiera con el servicio au
 ## Gestionar suscripciones
 <!-- anchor: subscriptions -->
 
-Actualiza una tarjeta o todas las suscripciones. El consumo y la configuración se actualizan por separado; si falla, se conserva la última configuración utilizable. Edita con Más o con clic derecho y actualiza tras cambiar el enlace. Si falla la importación, verifica que sea una URL de suscripción Mihomo o Clash Meta y revisa la ruta de descarga.
+Cada fila muestra el nombre de la suscripción, el número de nodos, el consumo y la cuota, la fecha de caducidad, la última actualización de la configuración y las acciones. Solo se resalta la suscripción activa; si se usa un perfil YAML local, no se resalta ninguna. Un dato que no indica el proveedor no equivale a cero.
+
+Actualiza una fila con su icono o todas las suscripciones a la vez. Abre ⋯ para ver detalles, editar, consultar versiones o eliminar. También puedes editar con el botón derecho. Los detalles incluyen las columnas ocultas en ventanas estrechas. El consumo y la configuración se actualizan por separado; si falla, se conserva la última configuración utilizable. Actualiza tras cambiar la URL y, si falla la importación, comprueba el enlace Mihomo / Clash Meta y la ruta de descarga.
 
 ## Elegir nodos o usar el proxy de IA
 <!-- anchor: nodes -->

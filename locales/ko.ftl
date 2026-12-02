@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = 제공된 흐름 정보
 ui-2db8c99ab257e6 = , 활동 후에 효과적인
 ui-2dc17918398131 = 제어 인터페이스 포트
 ui-2e1de6a4fedd2b = 업데이트는 이미 길을 따라
-ui-2e582dda0963fc = 새로 고침 완료 : { $p1 } 실패, 대응 카드를 볼; { $p2 } 구성 업데이트
+ui-2e582dda0963fc = 새로 고침 완료: { $p1 }개 실패. 해당 구독을 확인하세요. 설정 { $p2 }개가 업데이트되었습니다.
 ui-2e7389ce3f7aba = 노선 상태 확인 ...
 ui-2e8f03b8d714d6 = 사용자 규칙 버전 번호 도달 최대
 ui-2e9a9f1dff1fa2 = 일반 자료
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = 다시 시작하지 않았습니다: { $p1 }. 설정�
 ui-core-recovery-external = 시스템 프록시가 변경되어 현재 설정을 유지합니다
 ui-core-recovery-intent = 시작 상태 또는 구성이 변경되었습니다
 ui-core-recovery-session = 기존 세션이 변경되었습니다
+
+# Compact subscription table
+ui-sub-table-usage = 데이터 사용량
+ui-sub-table-actions = 작업
+ui-sub-table-refresh = { $name } 새로 고침
+ui-sub-table-more = { $name } 세부 정보 및 추가 작업
+ui-sub-table-applying = 선택 중…
+ui-sub-table-verify = 선택을 요청했습니다. 목록을 새로 고쳐 현재 구독을 확인하세요.

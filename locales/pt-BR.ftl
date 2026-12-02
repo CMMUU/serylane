@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = Nenhuma informação de fluxo fornecida
 ui-2db8c99ab257e6 = , eficaz depois de ativo
 ui-2dc17918398131 = Porta de interface de controle.
 ui-2e1de6a4fedd2b = As atualizações já estão em andamento.
-ui-2e582dda0963fc = Atualização concluída: { $p1 } falhou, veja as correspondentes cartas; { $p2 } configurações atualizadas
+ui-2e582dda0963fc = Atualização concluída: { $p1 } falha(s). Confira as assinaturas afetadas. { $p2 } configuração(ões) atualizada(s).
 ui-2e7389ce3f7aba = Checando o estado da rota...
 ui-2e8f03b8d714d6 = O número da versão da regra do usuário atingiu o máximo.
 ui-2e9a9f1dff1fa2 = Recursos regulares.
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = Não foi reiniciado: { $p1 }. Confira as configuraçõ
 ui-core-recovery-external = O proxy do sistema mudou; as configurações atuais foram mantidas
 ui-core-recovery-intent = O estado solicitado ou a configuração mudou
 ui-core-recovery-session = A sessão original mudou
+
+# Compact subscription table
+ui-sub-table-usage = Uso de dados
+ui-sub-table-actions = Ações
+ui-sub-table-refresh = Atualizar { $name }
+ui-sub-table-more = Detalhes e mais ações de { $name }
+ui-sub-table-applying = Selecionando…
+ui-sub-table-verify = Seleção enviada. Atualize a lista para verificar a assinatura ativa.

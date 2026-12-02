@@ -34,7 +34,9 @@ No macOS, o proxy do sistema não abre um túnel, mesmo com o auxiliar autorizad
 ## Gerenciar assinaturas
 <!-- anchor: subscriptions -->
 
-Atualize um cartão ou todas as assinaturas. Uso e configuração são atualizados separadamente; falhas mantêm a última configuração utilizável. Edite em Mais ou com o botão direito e atualize após trocar a URL. Em caso de erro, confira se o endereço é de uma assinatura Mihomo ou Clash Meta e verifique o caminho de download escolhido.
+Cada linha mostra o nome da assinatura, a quantidade de nós, o consumo e a franquia, o vencimento, a última atualização da configuração e as ações. Apenas a assinatura ativa fica destacada. Quando um perfil YAML local está ativo, nenhuma linha fica destacada. Um dado não informado pelo provedor não significa zero.
+
+Atualize uma linha pelo ícone ou todas as assinaturas de uma vez. Abra ⋯ para ver detalhes, editar, consultar versões ou excluir; o botão direito também permite editar. Os detalhes incluem as colunas ocultas em janelas estreitas. O consumo e a configuração são atualizados separadamente. Em caso de falha, a última configuração utilizável é mantida. Após trocar a URL, atualize manualmente; se a importação falhar, confira o link de assinatura Mihomo / Clash Meta e a rota de download.
 
 ## Seleção manual ou proxy de IA
 <!-- anchor: nodes -->

@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = 提供フロー情報なし
 ui-2db8c99ab257e6 = 、活動的なの後で有効
 ui-2dc17918398131 = 制御インターフェイス ポート
 ui-2e1de6a4fedd2b = すでに更新中です。
-ui-2e582dda0963fc = 完了する:{ $p1 }が失敗しました、対応するカードを参照してください。 { $p2 } 更新された構成
+ui-2e582dda0963fc = 更新完了：{ $p1 } 件失敗しました。該当の購読を確認してください。設定更新は { $p2 } 件です。
 ui-2e7389ce3f7aba = ルートの状態をチェックする...
 ui-2e8f03b8d714d6 = ユーザルールバージョン番号が最大に達した
 ui-2e9a9f1dff1fa2 = 定期的なリソース
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = 再起動しませんでした：{ $p1 }。設定を�
 ui-core-recovery-external = システムプロキシが変更されたため、現在の設定を保持しました
 ui-core-recovery-intent = 起動状態または設定が変更されました
 ui-core-recovery-session = 元のセッションが変更されました
+
+# Compact subscription table
+ui-sub-table-usage = 通信量
+ui-sub-table-actions = 操作
+ui-sub-table-refresh = { $name } を更新
+ui-sub-table-more = { $name } の詳細とその他の操作
+ui-sub-table-applying = 選択中…
+ui-sub-table-verify = 選択を送信しました。一覧を更新して現在のサブスクリプションを確認してください。

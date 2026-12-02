@@ -470,7 +470,7 @@ ui-2d9a91386ee31f = No flow information provided
 ui-2db8c99ab257e6 = , effective after active
 ui-2dc17918398131 = Control interface port
 ui-2e1de6a4fedd2b = Updates already under way
-ui-2e582dda0963fc = Refresh completed: { $p1 } failed, see corresponding cards; { $p2 } configurations updated
+ui-2e582dda0963fc = Refresh complete: { $p1 } failed; see the affected subscriptions. { $p2 } configurations updated.
 ui-2e7389ce3f7aba = Checking route state...
 ui-2e8f03b8d714d6 = User rule version number reached maximum
 ui-2e9a9f1dff1fa2 = Regular resources
@@ -1910,3 +1910,11 @@ ui-core-recovery-reason = The proxy was not restarted: { $p1 }. Check the settin
 ui-core-recovery-external = System proxy changed; the current settings were kept
 ui-core-recovery-intent = The requested state or configuration changed
 ui-core-recovery-session = The original session changed
+
+# Compact subscription table
+ui-sub-table-usage = Data usage
+ui-sub-table-actions = Actions
+ui-sub-table-refresh = Refresh { $name }
+ui-sub-table-more = Details and more actions for { $name }
+ui-sub-table-applying = Selecting…
+ui-sub-table-verify = Selection submitted. Refresh the list to verify the active subscription.
