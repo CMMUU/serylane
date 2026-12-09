@@ -2,7 +2,7 @@ name: Sync GitHub to Gitee
 
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!codex/serylane-winarm-probe-20261209']
     tags: ['**']
   workflow_run:
     workflows: [Release bundles]

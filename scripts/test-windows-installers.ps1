@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture)
+param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture, [string]$ProbeInstaller, [int]$ProbeRepeat = 16)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 # Deliberately restricted to disposable GitHub-hosted Windows machines. Never
@@ -88,21 +88,7 @@ public static class InstallerWindows {
     [DllImport("kernel32.dll", ExactSpelling=true)] static extern bool GetUserPreferredUILanguages(uint flags, out uint count, IntPtr buffer, ref uint size);
     public sealed class Window { public string Title; public bool Visible; public IntPtr Handle; public string Class; public uint Owner; }
     public static Window[] AllWindows() { return ForProcess(-1); }
-    public static string[] VisibleControls(IntPtr window) {
-        var found = new List<string>();
-        EnumChildWindows(window, (handle, unused) => {
-            if (IsWindowVisible(handle)) {
-                var name = new StringBuilder(128);
-                GetClassName(handle, name, name.Capacity);
-                var text = new StringBuilder(256);
-                GetWindowText(handle, text, text.Capacity);
-                found.Add(name.ToString() + " text=" + text.ToString() + " enabled=" + IsWindowEnabled(handle)
-                    + (name.ToString() == "ComboBox" ? " count=" + SendMessage(handle, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32() : ""));
-            }
-            return true;
-        }, IntPtr.Zero);
-        return found.ToArray();
-    }
+    public static string LastControlScan = "";
     public static Window[] ForProcess(int process) {
         var found = new List<Window>();
         EnumWindows((handle, parameter) => {
@@ -131,16 +117,24 @@ public static class InstallerWindows {
     }
     public static IntPtr LanguageList(IntPtr window) {
         IntPtr result = IntPtr.Zero;
+        var scan = new List<string>();
         EnumChildWindows(window, (handle, unused) => {
             var name = new StringBuilder(32);
             GetClassName(handle, name, name.Capacity);
-            if (IsWindowVisible(handle) && name.ToString() == "ComboBox" &&
-                SendMessage(handle, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32() == 12) {
-                result = handle;
-                return false;
+            if (IsWindowVisible(handle)) {
+                string kind = name.ToString();
+                if (kind == "ComboBox") {
+                    int count = SendMessage(handle, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                    scan.Add(kind + " count=" + count);
+                    if (count == 12) {
+                        result = handle;
+                        return false;
+                    }
+                } else { scan.Add(kind); }
             }
             return true;
         }, IntPtr.Zero);
+        LastControlScan = String.Join(",", scan);
         return result;
     }
     public static string LanguageLabel(IntPtr list, int index) {
@@ -284,9 +278,9 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
         while (!$process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
             foreach ($window in [InstallerWindows]::ForProcess($process.Id)) {
                 if (!$window.Visible) { continue }
-                $snapshot = "pid=$($window.Owner) title=$($window.Title) class=$($window.Class); children=$([InstallerWindows]::VisibleControls($window.Handle) -join '; ')"
-                if ($snapshot -ne $previous) { $trace.Add("$($timer.ElapsedMilliseconds)ms $snapshot"); $previous = $snapshot }
                 $list = [InstallerWindows]::LanguageList($window.Handle)
+                $snapshot = "pid=$($window.Owner) title=$($window.Title) class=$($window.Class); children=$([InstallerWindows]::LastControlScan)"
+                if ($snapshot -ne $previous) { $trace.Add("$($timer.ElapsedMilliseconds)ms $snapshot"); $previous = $snapshot }
                 if ($list -ne [IntPtr]::Zero -and !$seen) {
                     for ($index = 0; $index -lt $choices.Count; $index++) {
                         if ([InstallerWindows]::LanguageLabel($list, $index) -cne $languageManifest[$index].name) {
@@ -309,7 +303,8 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
                     continue
                 }
                 if ([InstallerWindows]::UncheckRunApplication($window.Handle)) { $finished = $true }
-                [void][InstallerWindows]::PressButton($window.Handle, 1)
+                $posted = [InstallerWindows]::PressButton($window.Handle, 1)
+                if ($posted) { $trace.Add("$($timer.ElapsedMilliseconds)ms Next posted ($snapshot)") }
             }
             Start-Sleep -Milliseconds 400
         }
@@ -477,6 +472,61 @@ function Assert-Shortcuts([string]$executable) {
     }
     if (!$found.Count) { throw 'No Serylane shortcut points to the installed application.' }
 }
+function Invoke-InstallerFailureControls([string]$current, [string]$failedDir) {
+    try {
+        # If the failed test installed despite cancellation intent, remove only its owned fixture.
+        if (Test-Path -LiteralPath (Join-Path $failedDir 'uninstall.exe')) {
+            Uninstall-Package $current $failedDir
+        }
+        if (Test-Path -LiteralPath $dataRoot) {
+            # Absent at the script's runner preflight; use a fresh fixture after collecting evidence.
+            Remove-Item -LiteralPath $dataRoot -Recurse -Force
+        }
+        Reset-FixtureInstallLocations
+        $testRoot = Join-Path $env:RUNNER_TEMP ('serylane-probe-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $testRoot | Out-Null
+        if ($testRoot -match '\s') { throw 'Runner temp path already contains spaces; cannot make no-space control.' }
+        $directory = Join-Path $testRoot 'interactive'
+        try { Test-InteractiveLanguage $current $directory $true }
+        catch { Write-Host "PROBE no-space interactive failed: $_" }
+        if (Test-Path -LiteralPath (Join-Path $directory 'uninstall.exe')) { Uninstall-Package $current $directory }
+        if (Test-Path -LiteralPath $dataRoot) { throw 'No-space control created app data; subsequent fresh controls would be contaminated.' }
+        Reset-FixtureInstallLocations
+        foreach ($mode in @('/S','/P')) {
+            $directory = Join-Path $testRoot ("mode-" + $mode.Substring(1))
+            try {
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                $probe = Start-Process -FilePath $current -ArgumentList "$mode /D=$directory" -WindowStyle Hidden -PassThru
+                $exited = $probe.WaitForExit(180000)
+                $probeExit = if ($exited) { $probe.ExitCode } else { 'running' }
+                Write-Host "PROBE mode=$mode; pid=$($probe.Id); elapsedMs=$($watch.ElapsedMilliseconds); exit=$probeExit; binaryPresent=$(Test-Path -LiteralPath (Join-Path $directory 'serylane.exe'))"
+                if (!$exited) { Stop-Process -Id $probe.Id -Force; throw 'Comparison installer timed out.' }
+                Write-InstallerProbeState $directory
+                if (Test-Path -LiteralPath (Join-Path $directory 'uninstall.exe')) { Uninstall-Package $current $directory }
+                Reset-FixtureInstallLocations
+            } catch { Write-Host "PROBE mode=$mode comparison failed: $_" }
+        }
+    } catch { Write-Host "PROBE comparison unavailable: $_" }
+}
+if ($ProbeInstaller) {
+    if (!(Test-Path -LiteralPath $ProbeInstaller)) { throw 'Archived NSIS artifact is absent.' }
+    & node (Join-Path $repo 'scripts/verify-update-signature.mjs') (Join-Path $repo 'src-tauri/tauri.conf.json') $ProbeInstaller "$ProbeInstaller.sig"
+    if ($LASTEXITCODE -ne 0) { throw 'Archived installer signature verification failed.' }
+    Write-Host "PROBE archived installer hash=$((Get-FileHash -LiteralPath $ProbeInstaller).Hash); repeats=$ProbeRepeat"
+    for ($attempt = 1; $attempt -le $ProbeRepeat; $attempt++) {
+        $directory = Join-Path $testRoot "language-cancel-$attempt"
+        try {
+            Test-InteractiveLanguage $ProbeInstaller $directory $true
+            Write-Host "PROBE archived original-driver cancellation attempt $attempt passed."
+        } catch {
+            $originalFailure = $_
+            Write-Host "PROBE archived original-driver cancellation attempt $attempt failed: $originalFailure"
+            Invoke-InstallerFailureControls $ProbeInstaller $directory
+            throw $originalFailure
+        }
+    }
+    return
+}
 # The shared runner IP can exhaust GitHub's anonymous API limit. Keep the
 # read-only job token scoped to this fixed API request, never package hosts.
 $releaseHeaders = @{ Accept='application/vnd.github+json'; 'X-GitHub-Api-Version'='2022-11-28' }
@@ -503,40 +553,7 @@ foreach ($kind in @('nsis','msi')) {
         catch {
             $originalFailure = $_
             Write-Host "PROBE first language test failed, starting controlled comparisons: $originalFailure"
-            try {
-                # If the failed test installed despite cancellation intent, remove only its owned fixture.
-                $failedDir = Join-Path $testRoot 'language-cancel'
-                if (Test-Path -LiteralPath (Join-Path $failedDir 'uninstall.exe')) {
-                    Uninstall-Package $current $failedDir
-                }
-                if (Test-Path -LiteralPath $dataRoot) {
-                    throw 'First test created application data; refusing to reuse a contaminated profile for controls.'
-                }
-                Reset-FixtureInstallLocations
-                $testRoot = Join-Path $env:RUNNER_TEMP ('serylane-probe-' + [guid]::NewGuid().ToString('N'))
-                New-Item -ItemType Directory -Path $testRoot | Out-Null
-                if ($testRoot -match '\s') { throw 'Runner temp path already contains spaces; cannot make no-space control.' }
-                $directory = Join-Path $testRoot 'interactive'
-                try { Test-InteractiveLanguage $current $directory $true }
-                catch { Write-Host "PROBE no-space interactive failed: $_" }
-                if (Test-Path -LiteralPath (Join-Path $directory 'uninstall.exe')) { Uninstall-Package $current $directory }
-                if (Test-Path -LiteralPath $dataRoot) { throw 'No-space control created app data; subsequent fresh controls would be contaminated.' }
-                Reset-FixtureInstallLocations
-                foreach ($mode in @('/S','/P')) {
-                    $directory = Join-Path $testRoot ("mode-" + $mode.Substring(1))
-                    try {
-                        $watch = [Diagnostics.Stopwatch]::StartNew()
-                        $probe = Start-Process -FilePath $current -ArgumentList "$mode /D=$directory" -WindowStyle Hidden -PassThru
-                        $exited = $probe.WaitForExit(180000)
-                        $probeExit = if ($exited) { $probe.ExitCode } else { 'running' }
-                        Write-Host "PROBE mode=$mode; pid=$($probe.Id); elapsedMs=$($watch.ElapsedMilliseconds); exit=$probeExit; binaryPresent=$(Test-Path -LiteralPath (Join-Path $directory 'serylane.exe'))"
-                        if (!$exited) { Stop-Process -Id $probe.Id -Force; throw 'Comparison installer timed out.' }
-                        Write-InstallerProbeState $directory
-                        if (Test-Path -LiteralPath (Join-Path $directory 'uninstall.exe')) { Uninstall-Package $current $directory }
-                        Reset-FixtureInstallLocations
-                    } catch { Write-Host "PROBE mode=$mode comparison failed: $_" }
-                }
-            } catch { Write-Host "PROBE comparison unavailable: $_" }
+            Invoke-InstallerFailureControls $current (Join-Path $testRoot 'language-cancel')
             throw $originalFailure
         }
         Test-InteractiveLanguage $current (Join-Path $testRoot 'language-interactive') $false
