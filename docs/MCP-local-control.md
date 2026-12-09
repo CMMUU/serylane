@@ -1,7 +1,7 @@
-# Local Serylane MCP control (unreleased candidate)
+# Local Serylane MCP control (v0.7.55 source)
 
-This document describes the source candidate based on v0.7.54. It does not
-describe a downloadable release or assert native OS takeover acceptance.
+This document describes the v0.7.55 source. Check the matching release for
+published packages; this guide does not assert native OS takeover acceptance.
 
 ## Start a local client
 

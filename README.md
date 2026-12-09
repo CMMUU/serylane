@@ -22,6 +22,8 @@
 
 Serylane uses **Mihomo, Rust, and Tauri 2** to manage subscriptions, profiles, nodes, routing rules, and system proxy settings. Optional domain routing for AI tools runs inside Mihomo and is off by default. [TUN support](#tun-compatibility) varies by platform.
 
+The v0.7.55 source includes optional [local MCP control](docs/MCP-local-control.md): 32 tools using the running desktop owner, with visible client, tool and profile authorization. See the matching release for available packages.
+
 Serylane is an independent project. Bring your own proxy subscription or Mihomo configuration.
 
 <a name="下载与更新"></a>
@@ -61,7 +63,7 @@ Serylane is an independent project. Bring your own proxy subscription or Mihomo 
 <!-- product-contract:start -->
 | Source fact | Current value |
 | --- | --- |
-| Source version | 0.7.54 (see Releases for published builds) |
+| Source version | 0.7.55 (see Releases for published builds) |
 | Website installers | Download center |
 | In-app updates | Direct GitHub → GitHub accelerator → GitHub through the running Serylane proxy → Download center |
 | Eligible AI nodes | 1–10. A single node has no fallback. |
