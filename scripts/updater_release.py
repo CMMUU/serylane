@@ -11,12 +11,9 @@ import subprocess
 
 LEGACY_CHANNELS = (
     ("latest.json", "https://github.com/CMMUU/routedeck"),
-    ("latest-gitee.json", "https://gitee.com/cmmuu/routedeck"),
 )
 SERYLANE_CHANNELS = (
     ("latest-serylane.json", "https://github.com/CMMUU/serylane"),
-    # Canonical Gitee path was renamed with the original repository identity.
-    ("latest-serylane-gitee.json", "https://gitee.com/cmmuu/serylane"),
 )
 HK_CHANNEL = ("latest-serylane-hk.json", "https://files.cmmuu.com/releases/serylane")
 UPDATER_MANIFESTS = frozenset(name for name, _ in (*LEGACY_CHANNELS, *SERYLANE_CHANNELS, HK_CHANNEL))

@@ -37,23 +37,20 @@ class UpdaterReleaseTests(unittest.TestCase):
     def prepare(self, verify=None):
         return stage_updaters(self.root, self.artifacts, self.output, "0.7.0", "Release notes", verify=verify or (lambda root, asset, signature: self.verified.append(asset.name)), published_at="2026-09-05T00:00:00Z")
 
-    def test_channels_have_independent_urls_but_identical_versions_hashes_signatures(self):
+    def test_github_manifest_urls_match_staged_packages_and_hashes(self):
         self.prepare()
         self.assertEqual(len(self.verified), 8)
         github = json.loads((self.output / "latest.json").read_text())
-        gitee = json.loads((self.output / "latest-gitee.json").read_text())
-        self.assertEqual(github["version"], gitee["version"])
+        self.assertFalse((self.output / "latest-gitee.json").exists(),
+                         "Gitee download manifests are no longer generated")
         self.assertFalse((self.output / "latest-serylane.json").exists(),
                          "Historical releases must not gain new manifest assets")
         self.assertEqual(len(github["platforms"]), 10)
         for target, data in github["platforms"].items():
-            mirror = gitee["platforms"][target]
             self.assertTrue(data["url"].startswith("https://github.com/CMMUU/routedeck/releases/download/v0.7.0/"))
-            self.assertTrue(mirror["url"].startswith("https://gitee.com/cmmuu/routedeck/releases/download/v0.7.0/"))
-            for key in ["sha256", "signature", "size"]:
-                self.assertEqual(data[key], mirror[key])
             asset = self.output / data["url"].rsplit("/", 1)[-1]
             self.assertEqual(data["sha256"], hashlib.sha256(asset.read_bytes()).hexdigest())
+        self.assertNotIn("gitee.com", "".join(p.read_text() for p in self.output.glob("*.json")))
 
     def test_missing_signature_or_failed_verification_prevents_manifest_publication(self):
         def reject(*args):
@@ -65,6 +62,7 @@ class UpdaterReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing"):
             self.prepare()
         self.assertFalse((self.output / "latest-gitee.json").exists())
+        self.assertFalse((self.output / "latest-serylane-gitee.json").exists())
 
     def test_unsigned_configuration_fails_closed(self):
         self.config["plugins"]["updater"]["pubkey"] = ""
@@ -86,10 +84,10 @@ class UpdaterReleaseTests(unittest.TestCase):
         self.prepare()
         manifest = json.loads((self.output / "latest.json").read_text())
         self.assertTrue(all((self.output / name).is_file() for name in UPDATER_MANIFESTS))
+        self.assertNotIn("latest-gitee.json", UPDATER_MANIFESTS)
+        self.assertNotIn("latest-serylane-gitee.json", UPDATER_MANIFESTS)
         github = json.loads((self.output / "latest-serylane.json").read_text())
-        gitee = json.loads((self.output / "latest-serylane-gitee.json").read_text())
         hk = json.loads((self.output / "latest-serylane-hk.json").read_text())
-        legacy_gitee = json.loads((self.output / "latest-gitee.json").read_text())
         self.assertEqual(set(github["platforms"]), set(manifest["platforms"]))
         for target, data in manifest["platforms"].items():
             legacy = data["url"].rsplit("/", 1)[-1]
@@ -103,14 +101,15 @@ class UpdaterReleaseTests(unittest.TestCase):
             self.assertEqual((self.output / legacy).read_bytes(), public_bytes)
             self.assertEqual((self.output / (legacy + ".sig")).read_bytes(), (self.output / (public + ".sig")).read_bytes())
             self.assertTrue(data["url"].startswith("https://github.com/CMMUU/routedeck/"))
-            self.assertTrue(legacy_gitee["platforms"][target]["url"].endswith("/" + legacy))
             self.assertEqual(github["platforms"][target]["url"],
                              f"https://github.com/CMMUU/serylane/releases/download/v0.7.0/{public}")
-            self.assertEqual(gitee["platforms"][target]["url"],
-                             f"https://gitee.com/cmmuu/serylane/releases/download/v0.7.0/{public}")
             self.assertEqual(hk["platforms"][target]["url"], f"https://files.cmmuu.com/releases/serylane/v0.7.0/{public}")
-            for current in (github, gitee, hk):
+            for current in (github, hk):
                 self.assertEqual(current["version"], manifest["version"])
                 for key in ("sha256", "size", "signature"):
                     self.assertEqual(current["platforms"][target][key], data[key])
             self.assertTrue((self.output / public).is_file(), "Every current URL names a staged package")
+        for retired in ("latest-gitee.json", "latest-serylane-gitee.json"):
+            self.assertFalse((self.output / retired).exists(), "Gitee download manifests are no longer generated")
+        for manifest_file in self.output.glob("*.json"):
+            self.assertNotIn("gitee.com", manifest_file.read_text(), f"{manifest_file.name} must not point at Gitee")

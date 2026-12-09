@@ -1,5 +1,8 @@
 import copy
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from release_display import asset_label, display_body, immutable_asset, normalize
 
 
@@ -76,28 +79,17 @@ class DisplayTests(unittest.TestCase):
             normalize(api, apply=True)
         self.assertEqual(api.writes, [])
 
-    def test_gitee_requires_original_tag_and_preserves_release_identity(self):
-        class GiteeApi(FakeApi):
-            def request(self, path, method='GET', data=None):
-                if path == '/repos/cmmuu/serylane':
-                    return {'id': 50078322}
-                if method != 'GET':
-                    assert method == 'PATCH'
-                    assert set(data) == {'name', 'body', 'tag_name', 'prerelease'}
-                    assert data['tag_name'] == self.release['tag_name']
-                    assert data['prerelease'] == str(self.release['prerelease']).lower()
-                    self.writes.append((path, copy.deepcopy(data)))
-                    self.release.update({**data, 'prerelease': data['prerelease'] == 'true'})
-                return copy.deepcopy(self.release)
-        github, gitee = FakeApi(), GiteeApi()
-        gitee.release['target_commitish'] = 'a' * 40
-        normalize(github, gitee, apply=True)
-        self.assertEqual(gitee.release['name'], 'Serylane v0.7.6')
-        self.assertEqual(gitee.release['tag_name'], 'v0.7.6')
-        self.assertEqual(gitee.release['target_commitish'], 'a' * 40)
-        self.assertEqual(len(gitee.writes), 1)
-        normalize(github, gitee, apply=True)
-        self.assertEqual(len(gitee.writes), 1)
+    def test_gitee_display_path_is_gone(self):
+        import release_display
+        source = Path(release_display.__file__).read_text(encoding='utf-8')
+        self.assertFalse(hasattr(release_display, 'GITEE'),
+                         'Gitee release display metadata is no longer maintained')
+        self.assertNotIn('sync_gitee', source, 'release_display must not import the Gitee API client')
+        self.assertNotIn('gitee.com', source.lower(), 'release_display must not rewrite or link Gitee URLs')
+        result = subprocess.run([sys.executable, str(Path(release_display.__file__)), '--gitee'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2, 'The --gitee option must no longer be accepted')
+        self.assertIn('--gitee', result.stderr)
 
 
 if __name__ == '__main__':
