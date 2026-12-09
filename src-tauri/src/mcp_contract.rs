@@ -274,7 +274,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "serylane_proxy_switch",
-            "Switch a running core explicitly to another network mode; may interrupt traffic. When stopped, save mode and approve Start separately.",
+            "Switch a running core; may interrupt traffic. A stopped core needs a separate Start approval. result.restored is true when system-proxy restoration is confirmed, false for a different live setting, or null for no lease or unavailable readback.",
             Disruptive,
             vec![
                 ("mode", network_mode(), true),
@@ -413,6 +413,8 @@ fn shape(fields: &str) -> Value {
                 "s" => json!({"type":"string","maxLength":8192}),
                 "n" => json!({"type":"integer","minimum":0}),
                 "b" => boolean(),
+                "nullableBool" => nullable(boolean()),
+                "rollback" => rollback_shape(),
                 "num" => json!({"type":"number"}),
                 "strings" => array(shape_string(), 8192),
                 "capabilities" => shape("mcp:b tun:b? programProxy:b enhancedStability:b codexAttach:b"),
@@ -450,9 +452,13 @@ fn shape(fields: &str) -> Value {
     object(fields)
 }
 fn receipt_shape() -> Value {
-    shape("phase:s sequence:n terminal:b canCancel:b verification:s outcome:s errorCode:s? taskId:s? progress:progress? result:result?")
+    shape("phase:s sequence:n terminal:b canCancel:b verification:s outcome:s errorCode:s? rollback:rollback? taskId:s? progress:progress? result:result?")
+}
+fn rollback_shape() -> Value {
+    shape("restored:b filesRestored:b? coreRestored:b?")
 }
 fn result_shape(name: &str) -> Value {
+    const PROXY_RESULT: &str = "previousMode:s networkMode:s phase:s runtimePhase:s desiredRunning:b ingress:s cleanupVerified:b? controllerReady:b? feedbackPhase:s runtime:runtime network:network verification:s systemProxyRestored:b?";
     match name {
         "serylane_status"=>shape("appVersion:s platform:s capabilities:capabilities networkMode:s proxyMode:s routingMode:s? desiredRunning:b runtimePhase:s controllerReady:b? ingress:s stateAgeMs:n? expectedState:s? scope:scope helperState:s? resumePhase:s networkVerification:s? busy:s?"),
         "serylane_operation_status"=>{
@@ -477,7 +483,8 @@ fn result_shape(name: &str) -> Value {
         "serylane_node_latency"=>shape("measurements:measurements scope:scope"),
         "serylane_node_test_start"=>json!({"anyOf":[shape("operationId:s taskId:s scope:scope phase:s expectedNodeCount:n"),shape("operationId:s taskId:s phase:s valid:b measurements:measurements")]}),
         "serylane_network_mode_save"=>shape("savedMode:s phase:s requiresStart:b helperState:s?"),
-        "serylane_proxy_start"|"serylane_proxy_stop"|"serylane_proxy_switch"=>shape("previousMode:s networkMode:s phase:s runtimePhase:s desiredRunning:b ingress:s cleanupVerified:b? controllerReady:b? feedbackPhase:s runtime:runtime network:network verification:s systemProxyRestored:b?"),
+        "serylane_proxy_start"|"serylane_proxy_stop"=>shape(PROXY_RESULT),
+        "serylane_proxy_switch"=>shape(&format!("{PROXY_RESULT} restored:nullableBool")),
         "serylane_tun_status"=>shape("supported:b state:s permissionNeeded:b helperVersion:s? runtimeRunning:b ingress:s?"),
         "serylane_set_routing_mode"=>shape("mode:s profileId:s revisionId:s? verification:s domainRouteEffective:b?"),
         "serylane_set_proxy_mode"=>shape("mode:s modeRevision:s activeProfileId:s? legacySelection:b verification:s"),
@@ -551,7 +558,7 @@ fn error_schema() -> Value {
             choice(&["not_applied", "unknown", "partial", "rolled_back"]),
             true,
         ),
-        ("rollback", shape("restored:b"), false),
+        ("rollback", rollback_shape(), false),
         ("message", string(512), true),
         ("retryable", boolean(), true),
         ("pairingId", uuid(), false),
@@ -804,6 +811,27 @@ mod tests {
         assert!(validate("serylane_list_subscriptions", &json!({"pageSize":101})).is_none());
         assert!(validate("serylane_domain_route_apply",&json!({"enabled":false,"expectedRevision":9007199254740992u64,"profileId":null,"profileRevision":null,"requestId":Uuid::new_v4(),"approvalRef":"request"})).is_none());
     }
+    #[test]
+    fn completed_switch_requires_its_own_nullable_restoration_result() {
+        let name = "serylane_proxy_switch";
+        let mut result = json!({"previousMode":"manual","networkMode":"tun","phase":"running",
+            "runtimePhase":"running","desiredRunning":true,"ingress":"tun","feedbackPhase":"enabled",
+            "runtime":{"phase":"running","running":true},"network":{"mode":"tun"},"verification":"verified",
+            "systemProxyRestored":null});
+        assert!(!valid(&result_shape(name), &result));
+        for (previous, restored) in [
+            ("manual", None),
+            ("system_proxy", Some(true)),
+            ("system_proxy", Some(false)),
+        ] {
+            result["previousMode"] = json!(previous);
+            result["restored"] = json!(restored);
+            let reply = Reply::success(Uuid::new_v4(), result.clone(), "verified");
+            assert!(reply.valid_for(name));
+            assert!(reply.payload.get("rollback").is_none());
+        }
+    }
+
     #[test]
     fn pending_is_not_a_completed_result_and_output_rejects_unlisted_fields() {
         let id = Uuid::new_v4();

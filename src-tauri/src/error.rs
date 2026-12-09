@@ -1,14 +1,49 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub type AppResult<T> = Result<T, AppError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RollbackStatus {
+    pub restored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_restored: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_restored: Option<bool>,
+}
+
+impl RollbackStatus {
+    pub fn reported(restored: bool) -> Self {
+        Self {
+            restored,
+            files_restored: None,
+            core_restored: None,
+        }
+    }
+
+    pub fn files(restored: bool) -> Self {
+        Self {
+            files_restored: Some(restored),
+            ..Self::reported(restored)
+        }
+    }
+
+    pub fn core(restored: bool, files_restored: Option<bool>) -> Self {
+        Self {
+            restored: restored && files_restored.unwrap_or(true),
+            files_restored,
+            core_restored: Some(restored),
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("{cause}")]
     Rollback {
         cause: Box<AppError>,
-        restored: bool,
+        status: RollbackStatus,
     },
     #[error("TUN {stage}: {detail}")]
     TunStartup {
@@ -87,12 +122,16 @@ impl AppError {
         }
     }
 
-    pub fn restored(&self) -> Option<bool> {
+    pub(crate) fn rollback_status(&self) -> Option<RollbackStatus> {
         match self {
-            Self::Rollback { restored, .. } => Some(*restored),
-            Self::Startup { restored, .. } => *restored,
+            Self::Rollback { status, .. } => Some(*status),
+            Self::Startup { restored, .. } => restored.map(RollbackStatus::reported),
             _ => None,
         }
+    }
+
+    pub fn restored(&self) -> Option<bool> {
+        self.rollback_status().map(|status| status.restored)
     }
 
     pub fn retryable(&self) -> bool {
@@ -118,7 +157,7 @@ impl AppError {
             message: crate::app_log::sanitize(&self.to_string()),
             user_message: Box::new(self.user_message()),
             retryable: self.retryable(),
-            restored: self.restored(),
+            rollback: self.rollback_status(),
         }
     }
 }
@@ -130,8 +169,8 @@ pub struct AppErrorDto {
     pub stage: String,
     pub message: String,
     pub retryable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub restored: Option<bool>,
+    #[serde(flatten)]
+    pub(crate) rollback: Option<RollbackStatus>,
     pub user_message: Box<UserMessage>,
 }
 

@@ -514,7 +514,8 @@ fn observe_after_action(app: &AppHandle) {
 }
 
 pub(crate) async fn execute(app: &AppHandle, request: Request) -> Result<Snapshot, AppErrorDto> {
-    execute_guarded(app, request, None).await
+    let (snapshot, _) = execute_guarded(app, request, None).await?;
+    Ok(snapshot)
 }
 
 pub(crate) struct ExternalGuard {
@@ -527,7 +528,7 @@ pub(crate) async fn execute_guarded(
     app: &AppHandle,
     request: Request,
     external: Option<ExternalGuard>,
-) -> Result<Snapshot, AppErrorDto> {
+) -> Result<(Snapshot, Option<bool>), AppErrorDto> {
     ensure_admitting()?;
     let service = app.state::<Service>();
     let slot = service.actions.try_lock().map_err(|_| busy_error())?;
@@ -540,7 +541,10 @@ pub(crate) async fn execute_guarded(
     publish(app, &service.begin(phase));
     let refresh = matches!(request, Request::Refresh);
     let (result, next) = if refresh {
-        (Ok(Expected::Read), read(app, ReadDetail::Full).await)
+        (
+            Ok((Expected::Read, None)),
+            read(app, ReadDetail::Full).await,
+        )
     } else {
         // Hold the existing configuration permit across both the mutation
         // and its local readback; no other config writer can interleave.
@@ -563,14 +567,14 @@ pub(crate) async fn execute_guarded(
             Err(error) => (Err(dto(error)), read(app, ReadDetail::Quick(None)).await),
         }
     };
-    let result = result.and_then(|expected| expected.verify(&next));
+    let result = result.and_then(|(expected, restored)| expected.verify(&next).map(|()| restored));
     let finished = service.finish(next, phase, &result);
     publish(app, &finished);
     drop(slot);
     if !refresh {
         observe_after_action(app);
     }
-    result.map(|()| finished)
+    result.map(|restored| (finished, restored))
 }
 
 pub(crate) async fn apply_route(
@@ -795,10 +799,12 @@ async fn check_tun(
         })
 }
 
-async fn stop_with_permit(app: &AppHandle, notify: bool) -> Result<RuntimeStatus, AppErrorDto> {
+async fn stop_with_permit(app: &AppHandle, notify: bool) -> Result<Option<bool>, AppErrorDto> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::stop_runtime_with_permit(&handle, false, notify).map_err(dto)
+        crate::stop_runtime_with_permit(&handle, false, notify)
+            .map(|(_, restored)| restored)
+            .map_err(dto)
     })
     .await
     .map_err(|error| dto(AppError::Runtime(error.to_string())))?
@@ -842,7 +848,7 @@ async fn perform_network(
     app: &AppHandle,
     request: Request,
     external: Option<&ExternalGuard>,
-) -> Result<Expected, AppErrorDto> {
+) -> Result<(Expected, Option<bool>), AppErrorDto> {
     ensure_admitting()?;
     let core = app.state::<MihomoRuntime>();
     let storage = AppStorage::from_app(app).map_err(dto)?;
@@ -869,7 +875,7 @@ async fn perform_network(
                     && before == NetworkMode::Manual
                     && crate::system_proxy_status(app.clone()).await?.active)
             {
-                return Ok(Expected::Unchanged);
+                return Ok((Expected::Unchanged, None));
             }
         }
         // A second Stop after a successful first has no running/restore work.
@@ -880,13 +886,12 @@ async fn perform_network(
                 .await
                 .is_ok_and(|status| !status.active)
         {
-            return Ok(Expected::Closed);
+            return Ok((Expected::Closed, None));
         }
         if external.is_some() {
             app.state::<SessionResumeManager>().cancel_pending(app);
         }
-        stop_with_permit(app, true).await?;
-        return Ok(Expected::Closed);
+        return Ok((Expected::Closed, stop_with_permit(app, true).await?));
     }
     if persistent.active_profile_id.is_none() || persistent.active_revision_id.is_none() {
         let mut error = dto(AppError::Conflict("请先创建并激活一个配置档案".into()));
@@ -913,7 +918,8 @@ async fn perform_network(
 trait NetworkDriver {
     fn admit(&self) -> Result<(), AppErrorDto>;
     fn phase(&self) -> RuntimePhase;
-    async fn step(&mut self, step: Step) -> Result<(), AppErrorDto>;
+    // Some carries the platform's release of a system-proxy lease in this step.
+    async fn step(&mut self, step: Step) -> Result<Option<bool>, AppErrorDto>;
 }
 
 struct NativeDriver<'a>(&'a AppHandle, &'a MihomoRuntime, bool);
@@ -927,14 +933,12 @@ impl NetworkDriver for NativeDriver<'_> {
         self.1.status(Some(self.0)).phase
     }
 
-    async fn step(&mut self, step: Step) -> Result<(), AppErrorDto> {
+    async fn step(&mut self, step: Step) -> Result<Option<bool>, AppErrorDto> {
         match step {
             Step::PreflightTun => {
                 check_tun(self.0, self.phase() == RuntimePhase::Running, self.2).await?
             }
-            Step::StopPrevious => {
-                stop_with_permit(self.0, false).await?;
-            }
+            Step::StopPrevious => return stop_with_permit(self.0, false).await,
             #[cfg(target_os = "macos")]
             Step::WaitForTunPorts => {
                 let app = self.0.clone();
@@ -958,7 +962,9 @@ impl NetworkDriver for NativeDriver<'_> {
                 .map_err(dto)?;
             }
             Step::SelectMode(mode) => {
-                crate::set_network_mode_with_permit(self.0, self.1, mode).await?;
+                let (_, restored) =
+                    crate::set_network_mode_with_permit(self.0, self.1, mode).await?;
+                return Ok(restored);
             }
             Step::StartCore => {
                 let status = crate::start_active_with_permit(self.0, self.1).await?;
@@ -969,7 +975,7 @@ impl NetworkDriver for NativeDriver<'_> {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -978,25 +984,29 @@ async fn transact(
     before: NetworkMode,
     mode: NetworkMode,
     transition: Transition,
-) -> Result<Expected, AppErrorDto> {
+) -> Result<(Expected, Option<bool>), AppErrorDto> {
     let mut stopped = false;
     let mut attempted_mode = false;
+    let mut restored = None;
     let result = async {
         for step in transition_steps(before, mode, &transition) {
             driver.admit()?;
             attempted_mode |= matches!(step, Step::SelectMode(_));
-            driver.step(step).await?;
+            if let Some(released) = driver.step(step).await? {
+                restored = Some(restored.unwrap_or(true) && released);
+            }
             stopped |= step == Step::StopPrevious;
         }
         Ok(())
     }
     .await;
     let Err(mut error): Result<(), AppErrorDto> = result else {
-        return Ok(match transition {
+        let expected = match transition {
             Transition::Hot | Transition::Cold { start: true, .. } => Expected::Active(mode),
             Transition::Cold { start: false, .. } => Expected::Saved(mode),
             Transition::NoChange => Expected::Active(before),
-        });
+        };
+        return Ok((expected, restored));
     };
     if matches!(transition, Transition::Cold { .. })
         && (stopped || attempted_mode)
@@ -1023,7 +1033,7 @@ async fn transact(
             Ok::<_, AppErrorDto>(())
         }
         .await;
-        error.restored = Some(recovery.is_ok());
+        error.rollback = Some(crate::error::RollbackStatus::reported(recovery.is_ok()));
         match recovery {
             Ok(()) => error.user_message.description.push_str(if stopped {
                 " 已恢复之前的网络模式与运行状态。"
@@ -1229,7 +1239,9 @@ mod tests {
                 self.phase,
                 before == SystemProxy && self.phase == Running,
             )?;
-            transact(self, before, mode, transition).await
+            transact(self, before, mode, transition)
+                .await
+                .map(|(expected, _)| expected)
         }
     }
 
@@ -1241,8 +1253,12 @@ mod tests {
             self.phase
         }
 
-        async fn step(&mut self, step: Step) -> Result<(), AppErrorDto> {
+        async fn step(&mut self, step: Step) -> Result<Option<bool>, AppErrorDto> {
             self.calls.push(step);
+            let restored = (self.phase == Running
+                && self.mode == SystemProxy
+                && matches!(step, StopPrevious | SelectMode(Manual)))
+            .then_some(true);
             if let Step::SelectMode(mode) = step {
                 self.mode = mode;
             }
@@ -1257,7 +1273,33 @@ mod tests {
                 StartCore => Running,
                 _ => self.phase,
             };
-            Ok(())
+            Ok(restored)
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_switch_carries_only_the_restore_performed_by_its_steps() {
+        for (before, after, restored) in [
+            (Manual, Tun, None),
+            (Manual, SystemProxy, None),
+            (SystemProxy, SystemProxy, None),
+            (SystemProxy, Manual, Some(true)),
+            (SystemProxy, Tun, Some(true)),
+        ] {
+            let (_, transition) = plan(
+                Request::Switch { mode: after },
+                before,
+                Running,
+                before == SystemProxy,
+            )
+            .unwrap();
+            let mut driver = Script::new(before, Running);
+            assert_eq!(
+                transact(&mut driver, before, after, transition)
+                    .await
+                    .unwrap(),
+                (Expected::Active(after), restored)
+            );
         }
     }
 

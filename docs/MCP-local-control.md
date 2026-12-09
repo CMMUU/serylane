@@ -86,6 +86,20 @@ MCP capabilities.
 - A stopped core uses `serylane_network_mode_save` followed by a separately
   approved `serylane_proxy_start`; `serylane_proxy_switch` requires a running
   core and never implicitly starts a stopped one.
+- A completed `serylane_proxy_switch` includes `result.restored`. It is
+  `true` when the owned system-proxy settings match the expected restoration,
+  `false` when the live settings differ (including a preserved newer owner),
+  and `null` when no lease needed restoration or readback was unavailable.
+  A cold switch carries the release performed by its stop step. The stop tool
+  retains its `systemProxyRestored` field.
+- A failed rules save or rollback reports each attempted recovery in
+  `rollback.filesRestored` and `rollback.coreRestored`. A stopped core has no
+  core recovery field. `outcome: "rolled_back"` and `rollback.restored: true`
+  require every attempted recovery to succeed. A failed component yields
+  `partial` and `false`. The operation-status receipt keeps these booleans.
+- On macOS both ownership checks capture each service's PAC enablement and
+  automatic proxy discovery. A change at the final check leaves the live
+  settings in place and skips the transaction's write and compensating write.
 - Import (and URL replacement) requires a one-use subscription reference
   registered in the visible app panel for a paired client. The URL is never
   supplied to the host/model. Restricted subscription downloads use HTTPS

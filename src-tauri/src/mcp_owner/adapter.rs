@@ -2,7 +2,7 @@
 //! profiles, YAML, controller payloads, diagnostics text, or AppErrorDto.
 use super::{code, hash, ApprovalContext, Owner, Receipt};
 use crate::{
-    error::{AppError, AppErrorDto},
+    error::{AppError, AppErrorDto, RollbackStatus},
     mcp_contract::{Call, Reply},
     models::{NetworkMode, ProfileSource, RuntimePhase},
     node_selection::RunningIdentity,
@@ -24,7 +24,7 @@ pub(super) struct Failure {
     code: &'static str,
     stage: &'static str,
     outcome: &'static str,
-    restored: Option<bool>,
+    rollback: Option<RollbackStatus>,
 }
 impl Failure {
     fn new(code: &'static str) -> Self {
@@ -32,21 +32,22 @@ impl Failure {
             code,
             stage: "admission",
             outcome: "not_applied",
-            restored: None,
+            rollback: None,
         }
     }
     fn response(self, id: Uuid) -> Reply {
         let mut reply = Reply::error(id, self.code, self.stage, self.outcome);
-        if let Some(restored) = self.restored {
-            reply.payload["rollback"] = json!({"restored":restored});
+        if let Some(rollback) = self.rollback {
+            reply.payload["rollback"] = json!(rollback);
         }
         reply
     }
 }
 impl From<AppError> for Failure {
     fn from(e: AppError) -> Self {
+        let rollback = e.rollback_status();
         Self {
-            restored: e.restored(),
+            rollback,
             code: e.code(),
             stage: e.stage(),
             outcome: match e.restored() {
@@ -91,11 +92,11 @@ impl From<AppErrorDto> for Failure {
             _ => "owner",
         };
         Self {
-            restored: e.restored,
+            rollback: e.rollback,
             code,
             stage,
-            outcome: if let Some(restored) = e.restored {
-                if restored {
+            outcome: if let Some(rollback) = e.rollback {
+                if rollback.restored {
                     "rolled_back"
                 } else {
                     "partial"
@@ -1438,7 +1439,7 @@ async fn run(
                 }),
             )
             .await;
-            let snap = match execution {
+            let (snap, restored) = match execution {
                 Ok(snap) => snap,
                 Err(error) => {
                     let mut failure = Failure::from(error);
@@ -1476,17 +1477,18 @@ async fn run(
             } else {
                 "unknown"
             };
-            Ok((
-                json!({"previousMode":previous,"networkMode":settings.network_mode,"phase":runtime.phase,"runtimePhase":runtime.phase,
+            let mut result = json!({"previousMode":previous,"networkMode":settings.network_mode,"phase":runtime.phase,"runtimePhase":runtime.phase,
                 "desiredRunning":state.desired_running,"ingress":ingress,"cleanupVerified":if call.name=="serylane_proxy_stop"{Some(stopped)}else{None},
                 "runtime":{"phase":runtime.phase,"running":runtime.phase==RuntimePhase::Running},
                 "network":{"mode":settings.network_mode,"systemProxyActive":snap.network.system_proxy_active,"tunActive":snap.network.tun_active},
                 "verification":verification,
                 "systemProxyRestored":if call.name=="serylane_proxy_stop"&&previous==NetworkMode::SystemProxy{Some(stopped)}else{None},
                 "controllerReady":if runtime.phase==RuntimePhase::Running{Some(crate::mihomo_api::MihomoApiClient::new(&settings)?.wait_ready(Duration::from_secs(2)).await.is_ok())}else{None},
-                "feedbackPhase":app.state::<crate::connection_feedback::ConnectionFeedback>().snapshot().phase}),
-                verification,
-            ))
+                "feedbackPhase":app.state::<crate::connection_feedback::ConnectionFeedback>().snapshot().phase});
+            if matches!(request, Request::Switch { .. }) {
+                result["restored"] = json!(restored);
+            }
+            Ok((result, verification))
         }
         "serylane_tun_status" => {
             let helper =
@@ -1823,15 +1825,25 @@ proxy-providers: {vendor: {type: http}}";
 
     #[test]
     fn rollback_outcome_survives_both_error_adapters() {
-        for (restored, outcome) in [(true, "rolled_back"), (false, "partial")] {
+        for (files, core, restored, outcome) in [
+            (true, Some(true), true, "rolled_back"),
+            (true, Some(false), false, "partial"),
+            (false, Some(true), false, "partial"),
+            (false, None, false, "partial"),
+        ] {
             let error = AppError::Rollback {
                 cause: Box::new(AppError::Config("fixture-secret".into())),
-                restored,
+                status: core.map_or_else(
+                    || RollbackStatus::files(files),
+                    |ok| RollbackStatus::core(ok, Some(files)),
+                ),
             };
             for failure in [Failure::from(error.dto()), Failure::from(error)] {
                 let reply = failure.response(Uuid::new_v4());
                 assert_eq!(reply.payload["outcome"], outcome);
                 assert_eq!(reply.payload["rollback"]["restored"], restored);
+                assert_eq!(reply.payload["rollback"]["filesRestored"], files);
+                assert_eq!(reply.payload["rollback"]["coreRestored"], json!(core));
                 assert!(!reply.payload.to_string().contains("fixture-secret"));
                 assert!(reply.valid_for("serylane_user_rules_save"));
             }

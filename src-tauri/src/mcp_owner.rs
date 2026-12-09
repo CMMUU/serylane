@@ -1,7 +1,7 @@
 //! Local broker lives only in the Tauri owner. Transport has no generic invoke.
 mod adapter;
 use crate::{
-    error::{AppError, AppErrorDto},
+    error::{AppError, AppErrorDto, RollbackStatus},
     mcp_contract::{self, Call, Level, Reply},
     mcp_transport,
     storage::AppStorage,
@@ -98,6 +98,8 @@ struct Receipt {
     #[serde(default)]
     outcome: String,
     error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rollback: Option<RollbackStatus>,
     task_id: Option<Uuid>,
     #[serde(skip)]
     response: Option<Reply>,
@@ -154,6 +156,41 @@ impl Receipt {
     fn terminal(&self) -> bool {
         !matches!(self.phase.as_str(), "running" | "task_running")
     }
+    fn record_response(&mut self, reply: Reply) {
+        self.verification = reply.payload["verification"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        self.error_code = reply.payload["code"].as_str().map(str::to_owned);
+        self.rollback = reply
+            .payload
+            .get("rollback")
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
+        self.task_id = if self.tool == "serylane_node_test_start" && !reply.is_error {
+            serde_json::from_value(reply.payload["result"]["taskId"].clone()).ok()
+        } else {
+            None
+        };
+        self.phase = if reply.is_error {
+            "failed"
+        } else if self.task_id.is_some() {
+            "task_running"
+        } else {
+            "completed"
+        }
+        .into();
+        self.outcome = if reply.is_error {
+            reply.payload["outcome"].as_str().unwrap_or("unknown")
+        } else if self.task_id.is_some() {
+            "pending"
+        } else if self.verification == "unknown" {
+            "unknown"
+        } else {
+            "completed"
+        }
+        .into();
+        self.response = Some(reply);
+    }
     fn status(&self) -> Reply {
         if let Some(response) = &self.response {
             // A tool repeat returns exactly the receipt rather than executing
@@ -163,10 +200,14 @@ impl Receipt {
         Reply::success(self.request_id, self.status_value(), &self.verification)
     }
     fn status_value(&self) -> Value {
-        json!({"phase":self.phase,"sequence":if self.terminal(){2}else{1},
+        let mut value = json!({"phase":self.phase,"sequence":if self.terminal(){2}else{1},
             "terminal":self.terminal(),"canCancel":false,"verification":self.verification,
             "outcome":if self.outcome.is_empty(){"unknown"}else{&self.outcome},
-            "errorCode":self.error_code,"taskId":self.task_id})
+            "errorCode":self.error_code,"taskId":self.task_id});
+        if let Some(rollback) = self.rollback {
+            value["rollback"] = json!(rollback);
+        }
+        value
     }
 }
 
@@ -222,6 +263,7 @@ impl State {
             r.outcome = "unknown".into();
             r.verification = "unknown".into();
             r.error_code = Some("IO_ERROR".into());
+            r.rollback = None;
         }
     }
     fn revoke(&mut self) {
@@ -267,6 +309,7 @@ impl State {
                     receipt.error_code = Some("RESULT_UNKNOWN".into());
                     receipt.verification = "unknown".into();
                     receipt.outcome = "unknown".into();
+                    receipt.rollback = None;
                 }
             }
             self.ledger_healthy = self.persist();
@@ -738,6 +781,7 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
             verification: "pending".into(),
             outcome: "pending".into(),
             error_code: None,
+            rollback: None,
             task_id: None,
             response: None,
         },
@@ -816,36 +860,8 @@ pub(crate) async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply 
             let mut state = owner.state();
             let mut task_id = None;
             if let Some(receipt) = state.receipts.get_mut(&id) {
-                receipt.verification = reply.payload["verification"]
-                    .as_str()
-                    .unwrap_or("unknown")
-                    .to_owned();
-                receipt.error_code = reply.payload["code"].as_str().map(str::to_owned);
-                receipt.task_id = if call.name == "serylane_node_test_start" && !reply.is_error {
-                    serde_json::from_value(reply.payload["result"]["taskId"].clone()).ok()
-                } else {
-                    None
-                };
-                receipt.phase = if reply.is_error {
-                    "failed"
-                } else if receipt.task_id.is_some() {
-                    "task_running"
-                } else {
-                    "completed"
-                }
-                .into();
-                receipt.outcome = if reply.is_error {
-                    reply.payload["outcome"].as_str().unwrap_or("unknown")
-                } else if receipt.task_id.is_some() {
-                    "pending"
-                } else if receipt.verification == "unknown" {
-                    "unknown"
-                } else {
-                    "completed"
-                }
-                .into();
+                receipt.record_response(reply);
                 task_id = receipt.task_id;
-                receipt.response = Some(reply);
             }
             state.persist_progress(id);
             task_id
@@ -877,6 +893,30 @@ pub(crate) async fn verify_network_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_rules_receipt_preserves_each_rollback_result_across_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("receipts.json");
+        let id = Uuid::new_v4();
+        let tool = "serylane_user_rules_save";
+        let mut receipt: Receipt = serde_json::from_value(json!({
+            "requestId":id,"tool":tool,"session":Uuid::new_v4(),"digest":"0".repeat(64),
+            "createdAt":Utc::now(),"phase":"running","verification":"pending"
+        }))
+        .unwrap();
+        let mut reply = Reply::error(id, "IO_ERROR", "storage", "partial");
+        let rollback = json!({"restored":false,"filesRestored":false,"coreRestored":true});
+        reply.payload["rollback"] = rollback.clone();
+        receipt.record_response(reply);
+        write_ledger(&path, &BTreeMap::from([(id, receipt)])).unwrap();
+        let mut reopened = State::default();
+        reopened.load(path);
+        let replay = reopened.receipts[&id].status();
+        assert!(replay.valid_for(tool));
+        assert_eq!(replay.payload["result"]["outcome"], "partial");
+        assert_eq!(replay.payload["result"]["rollback"], rollback);
+    }
+
     #[test]
     fn durable_admission_requires_actual_pairing_and_approval_and_never_replays() {
         let directory = tempfile::tempdir().unwrap();

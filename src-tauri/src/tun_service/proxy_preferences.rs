@@ -100,7 +100,8 @@ impl ProxyLease {
         let saved = deserialize(original)?;
         let current = configuration(&protocol);
         let applied = deserialize(applied)?;
-        let restored = restore_owned_fields(&current, &applied, &saved);
+        // The helper holds the preferences lock across this comparison and write.
+        let restored = restore_owned_fields(&current, &applied, &saved)?;
         if current != restored {
             prefs.write(&protocol, &restored)?;
             if primary_service().as_ref() == Some(id) {
@@ -148,6 +149,8 @@ pub(crate) fn capture_primary_proxy() -> Result<(String, MacServiceProxyState), 
             http: read("HTTP"),
             https: read("HTTPS"),
             socks: read("SOCKS"),
+            pac_enabled: number(&config, "ProxyAutoConfigEnable") != 0,
+            auto_discovery_enabled: number(&config, "ProxyAutoDiscoveryEnable") != 0,
             bypass_domains: exclusions(&config)
                 .iter()
                 .map(ToString::to_string)
@@ -259,9 +262,15 @@ fn copy_dict(dict: &Dict) -> CFMutableDictionary<CFString, CFType> {
     CFMutableDictionary::from_CFType_pairs(&pairs)
 }
 
-fn restore_owned_fields(current: &Dict, applied: &Dict, original: &Dict) -> Dict {
+fn restore_owned_fields(current: &Dict, applied: &Dict, original: &Dict) -> Result<Dict, String> {
     if current == applied {
-        return original.clone();
+        return Ok(original.clone());
+    }
+    if ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
+        .iter()
+        .any(|key| number(current, key) != number(applied, key))
+    {
+        return Err("自动代理设置已变化，已保留当前设置".into());
     }
     let mut restored = copy_dict(current);
     let unchanged = |key: &CFString| {
@@ -286,7 +295,7 @@ fn restore_owned_fields(current: &Dict, applied: &Dict, original: &Dict) -> Dict
     if unchanged(&exceptions) {
         restore(exceptions);
     }
-    restored.to_immutable()
+    Ok(restored.to_immutable())
 }
 
 fn serialized(dict: &Dict) -> Result<Vec<u8>, String> {
@@ -403,6 +412,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changed_automatic_proxy_flag_refuses_helper_restore() {
+        let applied = Dict::from_CFType_pairs(&[]);
+        for key in ["ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"] {
+            let mut current = copy_dict(&applied);
+            current.set(CFString::new(key), CFNumber::from(1).as_CFType());
+            assert!(restore_owned_fields(&current.to_immutable(), &applied, &applied).is_err());
+        }
+    }
+
+    #[test]
     fn releases_our_proxy_while_preserving_other_live_preferences() {
         let original = Dict::from_CFType_pairs(&[]);
         let mut applied = copy_dict(&original);
@@ -427,10 +446,10 @@ mod tests {
             CFString::new("user-proxy.invalid").as_CFType(),
         );
         current.set(
-            CFString::new("ProxyAutoDiscoveryEnable"),
+            CFString::new("ExcludeSimpleHostnames"),
             CFNumber::from(1).as_CFType(),
         );
-        let restored = restore_owned_fields(&current.to_immutable(), &applied, &original);
+        let restored = restore_owned_fields(&current.to_immutable(), &applied, &original).unwrap();
         assert_eq!(number(&restored, "HTTPEnable"), 0);
         assert_eq!(number(&restored, "HTTPSEnable"), 0);
         assert_eq!(number(&restored, "SOCKSEnable"), 1);
@@ -438,6 +457,6 @@ mod tests {
             string(&restored, "SOCKSProxy").as_deref(),
             Some("user-proxy.invalid")
         );
-        assert_eq!(number(&restored, "ProxyAutoDiscoveryEnable"), 1);
+        assert_eq!(number(&restored, "ExcludeSimpleHostnames"), 1);
     }
 }

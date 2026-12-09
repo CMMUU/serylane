@@ -794,8 +794,8 @@ async fn finish_runtime_start(
                     }
                     Ok(())
                 }
-                None => platform::proxy_transaction(app, || {
-                    platform::enable_system_proxy(app, settings.mixed_port)?;
+                None => platform::proxy_transaction(app, |mutation_started| {
+                    platform::enable_system_proxy(app, settings.mixed_port, mutation_started)?;
                     platform::verify_system_proxy_for_app(app, settings.mixed_port)
                 }),
             });
@@ -1152,14 +1152,16 @@ async fn stop_runtime_by_user(app: &AppHandle) -> Result<RuntimeStatus, AppError
     let _configuration = session_resume::acquire_manual_configuration(app)
         .await
         .map_err(dto)?;
-    stop_runtime_with_permit(app, false, true).map_err(dto)
+    stop_runtime_with_permit(app, false, true)
+        .map(|(status, _)| status)
+        .map_err(dto)
 }
 
 fn stop_runtime_with_permit(
     app: &AppHandle,
     deleting_profile: bool,
     notify_stop: bool,
-) -> Result<RuntimeStatus, AppError> {
+) -> Result<(RuntimeStatus, Option<bool>), AppError> {
     let storage = AppStorage::from_app(app)?;
     // Persist the accepted Stop intent before cleanup. Even an interrupted
     // cleanup or failed proxy restoration must not turn it into an auto-start.
@@ -1185,8 +1187,7 @@ fn stop_runtime_with_permit(
             let status = state.stop(Some(app));
             storage.mark_clean_shutdown(proxy_result.is_ok() && status.is_ok())?;
             let status = status?;
-            proxy_result?;
-            Ok(status)
+            Ok((status, proxy_result?))
         });
     // Native tray Stop has no frontend command completion to refresh from.
     // Publish the transaction outcome, never a potentially stale OS snapshot.
@@ -1284,14 +1285,16 @@ async fn set_network_mode(
     let _configuration = session_resume::acquire_manual_configuration(&app)
         .await
         .map_err(dto)?;
-    set_network_mode_with_permit(&app, &state, mode).await
+    set_network_mode_with_permit(&app, &state, mode)
+        .await
+        .map(|(settings, _)| settings)
 }
 
 async fn set_network_mode_with_permit(
     app: &AppHandle,
     state: &MihomoRuntime,
     mode: NetworkMode,
-) -> Result<PublicAppSettings, AppErrorDto> {
+) -> Result<(PublicAppSettings, Option<bool>), AppErrorDto> {
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let current = storage.settings().map_err(dto)?;
     if let Some(_run) = state.running_identity() {
@@ -1316,26 +1319,27 @@ async fn set_network_mode_with_permit(
         let result = app
             .state::<session_resume::SessionResumeManager>()
             .while_open(|| {
-                platform::proxy_transaction(app, || {
-                    if mode == NetworkMode::SystemProxy {
-                        platform::enable_system_proxy(app, current.mixed_port)?;
+                platform::proxy_transaction(app, |mutation_started| {
+                    let restored = if mode == NetworkMode::SystemProxy {
+                        platform::enable_system_proxy(app, current.mixed_port, mutation_started)?;
                         platform::verify_system_proxy(current.mixed_port)?;
+                        None
                     } else {
-                        platform::restore_system_proxy(app)?;
-                    }
+                        platform::restore_system_proxy_tracked(app, mutation_started)?
+                    };
                     let mut next = current.clone();
                     next.network_mode = mode;
                     storage.save_settings(&next)?;
-                    Ok(next)
+                    Ok((next, restored))
                 })
             });
         return match result {
-            Ok(settings) => {
+            Ok((settings, restored)) => {
                 #[cfg(target_os = "macos")]
                 session_resume::watch_confirmed_run(app, _run.1, &settings);
                 feedback.advance(app, operation, ConnectionPhase::Enabled);
                 feedback.probe(app, operation, settings.clone());
-                Ok(PublicAppSettings::from(&settings))
+                Ok((PublicAppSettings::from(&settings), restored))
             }
             Err(error) => {
                 let error = dto(error);
@@ -1354,14 +1358,16 @@ async fn set_network_mode_with_permit(
             return Err(dto(AppError::Platform(helper.message)));
         }
     }
-    if mode != NetworkMode::SystemProxy {
-        platform::restore_system_proxy(app).map_err(dto)?;
-    }
+    let restored = if mode != NetworkMode::SystemProxy {
+        platform::restore_system_proxy(app).map_err(dto)?
+    } else {
+        None
+    };
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let mut settings = storage.settings().map_err(dto)?;
     settings.network_mode = mode;
     storage.save_settings(&settings).map_err(dto)?;
-    Ok(PublicAppSettings::from(&settings))
+    Ok((PublicAppSettings::from(&settings), restored))
 }
 
 #[tauri::command]
