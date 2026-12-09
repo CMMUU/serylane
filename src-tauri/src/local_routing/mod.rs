@@ -91,6 +91,12 @@ impl Default for RouteDocument {
     }
 }
 impl RouteDocument {
+    pub(crate) fn existing_access_token(dir: &Path) -> AppResult<Option<String>> {
+        if !dir.join("settings.json").exists() {
+            return Ok(None);
+        }
+        Ok(Some(Self::read(dir)?.access_token))
+    }
     fn read(dir: &Path) -> AppResult<Self> {
         let Some(text) = files::read_optional(&dir.join("settings.json"))? else {
             return Ok(Self::default());

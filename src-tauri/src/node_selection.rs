@@ -362,7 +362,22 @@ pub(crate) async fn select(
     revision: Uuid,
     mode_revision: Uuid,
 ) -> AppResult<SelectionReceipt> {
+    select_guarded(app, group, node, id, revision, mode_revision, None).await
+}
+
+pub(crate) async fn select_guarded(
+    app: &AppHandle,
+    group: &str,
+    node: Option<&str>,
+    id: Uuid,
+    revision: Uuid,
+    mode_revision: Uuid,
+    expected_runtime: Option<RunningIdentity>,
+) -> AppResult<SelectionReceipt> {
     let runtime = running_identity(app).ok_or_else(stale_selection)?;
+    if expected_runtime.is_some_and(|expected| expected != runtime) {
+        return Err(stale_selection());
+    }
     // Only the pre-write wait is retried. After a request is sent, no retry
     // or replay of that mutation is allowed.
     let _permit = crate::user_rules::acquire_configuration_for_node_selection(app).await?;

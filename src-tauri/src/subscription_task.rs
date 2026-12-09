@@ -89,6 +89,8 @@ pub struct Task {
     started: Instant,
     state: Mutex<Snapshot>,
     app: Option<AppHandle>,
+    mcp_policy: std::sync::OnceLock<Option<Uuid>>,
+    mcp_profile_etag: std::sync::OnceLock<String>,
 }
 impl Task {
     fn new(
@@ -102,6 +104,8 @@ impl Task {
             notify: tokio::sync::Notify::new(),
             started: Instant::now(),
             app,
+            mcp_policy: std::sync::OnceLock::new(),
+            mcp_profile_etag: std::sync::OnceLock::new(),
             state: Mutex::new(Snapshot {
                 id,
                 operation,
@@ -128,6 +132,28 @@ impl Task {
             value.elapsed_ms = self.started.elapsed().as_millis() as u64;
         }
         value
+    }
+    pub(crate) fn restrict_mcp(&self, expected: Option<Uuid>) {
+        let _ = self.mcp_policy.set(expected);
+    }
+    pub(crate) fn mcp_policy(&self) -> Option<Option<Uuid>> {
+        self.mcp_policy.get().copied()
+    }
+    pub(crate) fn bind_mcp_profile(&self, etag: String) {
+        let _ = self.mcp_profile_etag.set(etag);
+    }
+    pub(crate) fn check_mcp_profile(
+        &self,
+        profile: &crate::models::ProfileRecord,
+    ) -> AppResult<()> {
+        if let Some(expected) = self.mcp_profile_etag.get() {
+            if crate::subscription_edit::revision(profile)? != *expected {
+                return Err(AppError::Conflict(
+                    "Approved subscription metadata changed".into(),
+                ));
+            }
+        }
+        Ok(())
     }
     fn update(&self, change: impl FnOnce(&mut Snapshot)) {
         let value = {

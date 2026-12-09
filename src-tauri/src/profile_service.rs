@@ -451,6 +451,14 @@ pub async fn refresh_profile(
 ) -> AppResult<ProfileOperationResult> {
     let storage = AppStorage::from_app(app)?;
     let profile = storage.load_profile(profile_id)?;
+    if task
+        .mcp_policy()
+        .flatten()
+        .is_some_and(|revision| profile.active_revision_id != Some(revision))
+    {
+        return Err(AppError::Conflict("Profile revision changed".into()));
+    }
+    task.check_mcp_profile(&profile)?;
     let ProfileSource::RemoteSubscription { url, user_agent } = &profile.source else {
         return Err(AppError::Conflict("该配置不是远程订阅".to_string()));
     };
@@ -550,6 +558,16 @@ async fn refresh_subscription_candidate(
     let usage = fetched.metadata.usage.clone();
     let permit = user_rules::acquire_configuration_for_task(app, &task).await?;
     let current = storage.load_profile(profile_id)?;
+    if task
+        .mcp_policy()
+        .flatten()
+        .is_some_and(|revision| current.active_revision_id != Some(revision))
+    {
+        return Err(AppError::Conflict(
+            "Profile revision changed during download".into(),
+        ));
+    }
+    task.check_mcp_profile(&current)?;
     if !matches!(&current.source, ProfileSource::RemoteSubscription {url:now_url,user_agent:now_ua} if now_url == url && now_ua == user_agent)
         || current.subscription_source_updated_at != profile.subscription_source_updated_at
     {
@@ -617,9 +635,31 @@ pub async fn activate_profile(
     profile_id: Uuid,
     revision_id: Option<Uuid>,
 ) -> AppResult<ProfileDetails> {
+    activate_profile_guarded(app, profile_id, revision_id, None, None).await
+}
+
+pub(crate) async fn activate_profile_guarded(
+    app: &AppHandle,
+    profile_id: Uuid,
+    revision_id: Option<Uuid>,
+    expected: Option<Option<Uuid>>,
+    expected_metadata: Option<&str>,
+) -> AppResult<ProfileDetails> {
     let permit = user_rules::acquire_configuration(app)?;
     let storage = AppStorage::from_app(app)?;
+    if let Some(expected) = expected {
+        if storage.state()?.active_revision_id != expected {
+            return Err(AppError::Conflict("Active profile revision changed".into()));
+        }
+    }
     let profile = storage.load_profile(profile_id)?;
+    if let Some(etag) = expected_metadata {
+        if crate::subscription_edit::revision(&profile)? != etag {
+            return Err(AppError::Conflict(
+                "Approved profile metadata changed".into(),
+            ));
+        }
+    }
     let revision_id = revision_id
         .or(profile.active_revision_id)
         .ok_or_else(|| AppError::NotFound("配置没有可激活版本".to_string()))?;

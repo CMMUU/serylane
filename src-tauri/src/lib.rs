@@ -24,6 +24,9 @@ mod macos_upgrade;
 #[cfg(target_os = "macos")]
 mod macos_window_recovery;
 mod manual_outbound;
+pub mod mcp_contract;
+mod mcp_owner;
+pub mod mcp_transport;
 mod mihomo_api;
 mod models;
 mod network_safety;
@@ -440,10 +443,12 @@ async fn refresh_profile(
     .await
     .map_err(|e| task.error_dto(&e))?;
     task.finish(None);
-    if result.updated && result.profile.openai_policy.auto_maintain {
-        let _ = openai_policy::start_generation(&app, profile_id, true);
-    }
+    let _ = refresh_auto_maintain(&app, &result);
     Ok(result)
+}
+fn refresh_auto_maintain(app: &AppHandle, result: &ProfileOperationResult) -> Option<bool> {
+    (result.updated && result.profile.openai_policy.auto_maintain)
+        .then(|| openai_policy::start_generation(app, result.profile.id, true).is_ok())
 }
 
 #[tauri::command]
@@ -476,6 +481,16 @@ async fn delete_profile(
     profile_id: Uuid,
     confirmed: bool,
 ) -> Result<(), AppErrorDto> {
+    delete_profile_guarded(app, profile_id, confirmed, None, None).await
+}
+
+async fn delete_profile_guarded(
+    app: AppHandle,
+    profile_id: Uuid,
+    confirmed: bool,
+    expected: Option<Uuid>,
+    expected_metadata: Option<&str>,
+) -> Result<(), AppErrorDto> {
     if !confirmed {
         return Err(dto(AppError::InvalidInput(
             "请确认删除及其对当前代理的影响。".into(),
@@ -490,8 +505,25 @@ async fn delete_profile(
         // Deleting a backup must not cancel another profile's queued restoration.
         user_rules::acquire_configuration(&app).map_err(dto)?
     };
-    storage.load_profile(profile_id).map_err(dto)?;
+    let profile = storage.load_profile(profile_id).map_err(dto)?;
+    if let Some(etag) = expected_metadata {
+        if subscription_edit::revision(&profile).map_err(dto)? != etag {
+            return Err(dto(AppError::Conflict(
+                "Approved profile metadata changed".into(),
+            )));
+        }
+    }
+    if expected.is_some_and(|revision| profile.active_revision_id != Some(revision)) {
+        return Err(dto(AppError::Conflict("Profile revision changed".into())));
+    }
     let active = storage.state().map_err(dto)?.active_profile_id == Some(profile_id);
+    if expected.is_some() && active {
+        // Deliberate first-version restriction: delete the currently active
+        // configuration only through the trusted app's normal UI.
+        return Err(dto(AppError::Conflict(
+            "Active profile deletion requires app UI".into(),
+        )));
+    }
     if active {
         // Same cleanup as an explicit Stop; only restore the proxy state owned by
         // Serylane. Codex route settings and unrelated local YAML are untouched.
@@ -1339,10 +1371,31 @@ async fn set_profile_routing_mode(
     profile_id: Uuid,
     mode: RoutingMode,
 ) -> Result<ProfileDetails, AppErrorDto> {
+    set_profile_routing_mode_guarded(app, state, profile_id, mode, None, None).await
+}
+async fn set_profile_routing_mode_guarded(
+    app: AppHandle,
+    state: State<'_, MihomoRuntime>,
+    profile_id: Uuid,
+    mode: RoutingMode,
+    expected: Option<Uuid>,
+    expected_metadata: Option<&str>,
+) -> Result<ProfileDetails, AppErrorDto> {
     let _configuration = user_rules::acquire_configuration(&app).map_err(dto)?;
     let storage = AppStorage::from_app(&app).map_err(dto)?;
     manual_outbound::require_manual_mode(&storage.settings().map_err(dto)?).map_err(dto)?;
-    let old_mode = storage.load_profile(profile_id).map_err(dto)?.routing_mode;
+    let profile = storage.load_profile(profile_id).map_err(dto)?;
+    if let Some(etag) = expected_metadata {
+        if subscription_edit::revision(&profile).map_err(dto)? != etag {
+            return Err(dto(AppError::Conflict(
+                "Approved profile metadata changed".into(),
+            )));
+        }
+    }
+    if expected.is_some_and(|revision| profile.active_revision_id != Some(revision)) {
+        return Err(dto(AppError::Conflict("Profile revision changed".into())));
+    }
+    let old_mode = profile.routing_mode;
     if storage.state().map_err(dto)?.active_profile_id == Some(profile_id) {
         node_test::invalidate(&app);
     }
@@ -1881,8 +1934,10 @@ pub fn run() {
         .manage(OpenAiPolicyTaskManager::default())
         .manage(GlobalTrafficMonitor::default())
         .manage(user_rules::ConfigurationMutationGuard::default())
+        .manage(mcp_owner::Owner::default())
         .setup(|app| {
             let storage = AppStorage::from_app(app.handle()).map_err(|error| error.to_string())?;
+            mcp_owner::start(app.handle().clone(), &storage);
             storage
                 .recover_profile_deletion()
                 .map_err(|error| error.to_string())?;
@@ -2080,6 +2135,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            mcp_owner::mcp_ui_state,
+            mcp_owner::mcp_ui_enable,
+            mcp_owner::mcp_ui_pair,
+            mcp_owner::mcp_ui_approve,
+            mcp_owner::mcp_ui_register_subscription,
             app_info,
             connection_feedback::connection_feedback,
             connection_feedback::recheck_connection,

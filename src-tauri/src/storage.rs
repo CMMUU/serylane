@@ -30,6 +30,9 @@ pub struct AppStorage {
 }
 
 impl AppStorage {
+    pub(crate) fn mcp_ledger_path(&self) -> PathBuf {
+        self.root.join("mcp-receipts-v1.json")
+    }
     pub(crate) fn app_log_path(&self) -> PathBuf {
         self.root.join("app-log-v1.json")
     }
@@ -768,7 +771,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> AppResult<T> {
     serde_json::from_slice(&content).map_err(|error| AppError::Io(error.to_string()))
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
     let content =
         serde_json::to_vec_pretty(value).map_err(|error| AppError::Io(error.to_string()))?;
     write_private_atomic(path, &content)

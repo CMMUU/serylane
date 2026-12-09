@@ -23,6 +23,7 @@ import { subscriptionRowMarkup, subscriptionTableMarkup, subscriptionRecommendat
 import { subscriptionImportMarkup, subscriptionNetworkMarkup, describeSubscriptionImport } from "./subscription-import";
 import { NAV_ITEMS, navigationMarkup, type ViewName } from "./ui";
 import { preferencesMarkup } from "./settings-view";
+import { mcpSettingsMarkup, mountMcpSettings } from "./mcp-settings";
 import { mountLogs } from "./log-view";
 import { installContinuousScrolling } from "./scrolling";
 import { sessionResumePresentation, canStopSession, startupModeFromSettings, startupModeSettings, startupModeHelp, startupRegistrationPresentation, type StartupMode } from "./session-resume";
@@ -494,6 +495,7 @@ app.innerHTML = `
       <section class="view-stack is-hidden" id="settings-view">
         ${preferencesMarkup}
         ${proxyCompatibilityMarkup}
+        ${mcpSettingsMarkup}
         <article class="panel tun-helper-panel">
           <div class="panel-heading">
             <div><div class="section-label">PRIVILEGED TUN</div><h2 id="tun-panel-heading" data-i18n-live><!--i18n:ui-9fa47c3f398b8f-->TUN 权限</h2></div>
@@ -554,6 +556,7 @@ app.innerHTML = `
 `;
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
+const mcpSettings = mountMcpSettings($("#mcp-settings-panel")!);
 const $$ = <T extends HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
 const languageInput = $<HTMLSelectElement>("#settings-language")!;
 const languageStatus = $("#language-status")!;
@@ -3015,7 +3018,7 @@ function navigate(view: ViewName) {
   if (view === "overview") void refreshProxies(true);
   if (view === "subscriptions") renderSubscriptions();
   if (view === "manual") { void manualOutbound.refresh(); void refreshProxies(true); void nodeTests.refresh(); }
-  if (view === "settings") void refreshSessionResume(true);
+  if (view === "settings") { void refreshSessionResume(true); mcpSettings.refresh(); }
   if (view === "routing") void localRouting.refresh();
   if (view === "rules") {
     void ruleManager.refresh();

@@ -436,7 +436,35 @@ pub async fn start_kind(
     mode_revision: Uuid,
     kind: Kind,
 ) -> AppResult<Snapshot> {
+    start_kind_guarded(
+        app,
+        profile_id,
+        revision_id,
+        mode_revision,
+        kind,
+        None,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn start_kind_guarded(
+    app: AppHandle,
+    profile_id: Uuid,
+    revision_id: Uuid,
+    mode_revision: Uuid,
+    kind: Kind,
+    runtime: Option<crate::node_selection::RunningIdentity>,
+    exclusive: bool,
+) -> AppResult<Snapshot> {
     let _permit = crate::user_rules::acquire_configuration(&app)?;
+    if runtime.is_some_and(|identity| {
+        app.state::<crate::runtime::MihomoRuntime>()
+            .running_identity()
+            != Some(identity)
+    }) {
+        return Err(AppError::Conflict("Runtime changed".into()));
+    }
     let expected = scope(&app, kind)?;
     if (
         expected.profile_id,
@@ -451,6 +479,9 @@ pub async fn start_kind(
         .snapshot()
         .filter(|s| s.scope == expected && s.valid && s.phase == Phase::Running)
     {
+        if exclusive {
+            return Err(AppError::Conflict("Node test already running".into()));
+        }
         return Ok(existing);
     }
     let api = MihomoApiClient::new(&AppStorage::from_app(&app)?.settings()?)?;

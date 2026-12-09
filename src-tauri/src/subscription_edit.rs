@@ -17,7 +17,7 @@ pub struct Edit {
     pub url: String,
     pub user_agent: String,
 }
-fn revision(profile: &ProfileRecord) -> AppResult<String> {
+pub(crate) fn revision(profile: &ProfileRecord) -> AppResult<String> {
     Ok(format!(
         "{:x}",
         Sha256::digest(

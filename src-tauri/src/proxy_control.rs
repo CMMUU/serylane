@@ -514,6 +514,20 @@ fn observe_after_action(app: &AppHandle) {
 }
 
 pub(crate) async fn execute(app: &AppHandle, request: Request) -> Result<Snapshot, AppErrorDto> {
+    execute_guarded(app, request, None).await
+}
+
+pub(crate) struct ExternalGuard {
+    pub expected_state: String,
+    pub start_scope: Option<(Uuid, Uuid, Uuid)>,
+    pub allow_interruption: bool,
+}
+
+pub(crate) async fn execute_guarded(
+    app: &AppHandle,
+    request: Request,
+    external: Option<ExternalGuard>,
+) -> Result<Snapshot, AppErrorDto> {
     ensure_admitting()?;
     let service = app.state::<Service>();
     let slot = service.actions.try_lock().map_err(|_| busy_error())?;
@@ -530,13 +544,20 @@ pub(crate) async fn execute(app: &AppHandle, request: Request) -> Result<Snapsho
     } else {
         // Hold the existing configuration permit across both the mutation
         // and its local readback; no other config writer can interleave.
-        #[cfg(target_os = "macos")]
-        let configuration = session_resume::acquire_mode_configuration(app).await;
-        #[cfg(not(target_os = "macos"))]
-        let configuration = session_resume::acquire_manual_configuration(app).await;
+        let configuration = if external.is_some() {
+            // A stale external intent must not even cancel a queued resume.
+            // GUI commands preserve their existing cancellation semantics.
+            crate::user_rules::acquire_configuration(app)
+        } else {
+            #[cfg(target_os = "macos")]
+            let permit = session_resume::acquire_mode_configuration(app).await;
+            #[cfg(not(target_os = "macos"))]
+            let permit = session_resume::acquire_manual_configuration(app).await;
+            permit
+        };
         match configuration {
             Ok(_configuration) => {
-                let result = perform_network(app, request).await;
+                let result = perform_network(app, request, external.as_ref()).await;
                 (result, read(app, ReadDetail::Quick(None)).await)
             }
             Err(error) => (Err(dto(error)), read(app, ReadDetail::Quick(None)).await),
@@ -671,18 +692,34 @@ fn transition_steps(before: NetworkMode, after: NetworkMode, transition: &Transi
     steps
 }
 
-async fn check_tun(app: &AppHandle, _stopping_previous: bool) -> Result<(), AppErrorDto> {
+async fn check_tun(
+    app: &AppHandle,
+    _stopping_previous: bool,
+    interactive: bool,
+) -> Result<(), AppErrorDto> {
     #[cfg(target_os = "macos")]
     let mut helper = session_resume::mode_helper_status().await.map_err(dto)?;
     #[cfg(not(target_os = "macos"))]
     let mut helper = crate::read_tun_helper_status().await?;
-    if cfg!(target_os = "macos") && helper.state == TunHelperState::NotInstalled {
+    if interactive && cfg!(target_os = "macos") && helper.state == TunHelperState::NotInstalled {
         helper = tauri::async_runtime::spawn_blocking(tun_service::install)
             .await
             .map_err(|error| dto(AppError::Platform(error.to_string())))?
             .map_err(dto)?;
     }
     if !helper.ready() {
+        if !interactive {
+            let mut error = dto(AppError::Platform(
+                "TUN requires approval or is unavailable; use the app settings.".into(),
+            ));
+            error.code = if helper.supported {
+                "AUTH_REQUIRED"
+            } else {
+                "CAPABILITY_UNAVAILABLE"
+            }
+            .into();
+            return Err(error);
+        }
         if cfg!(target_os = "macos") && helper.state == TunHelperState::RequiresApproval {
             tauri::async_runtime::spawn_blocking(tun_service::open_approval_settings)
                 .await
@@ -772,13 +809,31 @@ impl Expected {
     }
 }
 
-async fn perform_network(app: &AppHandle, request: Request) -> Result<Expected, AppErrorDto> {
+async fn perform_network(
+    app: &AppHandle,
+    request: Request,
+    external: Option<&ExternalGuard>,
+) -> Result<Expected, AppErrorDto> {
     ensure_admitting()?;
     let core = app.state::<MihomoRuntime>();
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let persistent = storage.state().map_err(dto)?;
     let before = storage.settings().map_err(dto)?.network_mode;
     let phase = core.status(Some(app)).phase;
+    if let Some(guard) = external {
+        // Check after acquisition of the same permit used by GUI writes, not
+        // merely before a potentially blocking acknowledgement from the UI.
+        crate::mcp_owner::verify_network_state(app, &guard.expected_state).await?;
+        if let Some((profile, revision, mode_revision)) = guard.start_scope {
+            if persistent.active_profile_id != Some(profile)
+                || persistent.active_revision_id != Some(revision)
+                || storage.settings().map_err(dto)?.proxy_mode_revision != mode_revision
+            {
+                return Err(dto(AppError::Conflict("Stale MCP start scope".into())));
+            }
+        }
+        app.state::<SessionResumeManager>().cancel_pending(app);
+    }
     if let Request::Stop { mode } = request {
         if let Some(expected) = mode {
             if expected != before
@@ -811,7 +866,27 @@ async fn perform_network(app: &AppHandle, request: Request) -> Result<Expected, 
         && phase == RuntimePhase::Running
         && crate::system_proxy_status(app.clone()).await?.active;
     let (mode, transition) = plan(request, before, phase, system_active)?;
-    transact(&mut NativeDriver(app, &core), before, mode, transition).await
+    if external.is_some_and(|guard| !guard.allow_interruption)
+        && phase == RuntimePhase::Running
+        && matches!(
+            transition,
+            Transition::Cold {
+                stop_first: true,
+                ..
+            }
+        )
+    {
+        return Err(dto(AppError::Conflict(
+            "A core interruption requires explicit approval.".into(),
+        )));
+    }
+    transact(
+        &mut NativeDriver(app, &core, external.is_none()),
+        before,
+        mode,
+        transition,
+    )
+    .await
 }
 
 trait NetworkDriver {
@@ -820,7 +895,7 @@ trait NetworkDriver {
     async fn step(&mut self, step: Step) -> Result<(), AppErrorDto>;
 }
 
-struct NativeDriver<'a>(&'a AppHandle, &'a MihomoRuntime);
+struct NativeDriver<'a>(&'a AppHandle, &'a MihomoRuntime, bool);
 
 impl NetworkDriver for NativeDriver<'_> {
     fn admit(&self) -> Result<(), AppErrorDto> {
@@ -833,7 +908,9 @@ impl NetworkDriver for NativeDriver<'_> {
 
     async fn step(&mut self, step: Step) -> Result<(), AppErrorDto> {
         match step {
-            Step::PreflightTun => check_tun(self.0, self.phase() == RuntimePhase::Running).await?,
+            Step::PreflightTun => {
+                check_tun(self.0, self.phase() == RuntimePhase::Running, self.2).await?
+            }
             Step::StopPrevious => {
                 stop_with_permit(self.0, false).await?;
             }

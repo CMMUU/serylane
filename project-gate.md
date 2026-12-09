@@ -141,3 +141,10 @@
 - 在隔离订阅样例上核对六列对齐、第二行选用、本地 YAML 不高亮、零与未知用量、刷新失败保留配置、窄屏详情及 11 种语言（含 RTL）。
 - 展开和关闭详情不调用写入；选用、刷新、编辑和删除按 ID 操作，保留重复提交防护与删除确认。不使用真实订阅或修改宿主代理。
 - 使用现有六目标构建、Apple 签名公证、分发及官网验收流程；测试界面和实机安装分别记录。
+
+## MCP 本机控制接口（未发行候选，2026-12-09）
+
+- 已确认官方 main `0023b6264551d1328d276ca7cd9f373687144a04`（0.7.54）为基线，独立分支和 PR；不合并、不发行、不改版本或 main。独立 stdio bridge 向同一 Tauri owner 下达 allowlist 请求，不持有应用存储、核心或 Helper。
+- 32 项输入/输出合同、可撤销本机配对、所有探测及写操作逐次可视批准、持久幂等收据、共享 CAS 和已有核心/网络控制服务。TUN 未授权不安装或打开系统授权设置。订阅凭据只在可信窗口登记；直接下载限公开 HTTPS，远端解析代理下载及活动档案删除明确拒绝。
+- L1 macOS ARM64 本机源码候选：`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过；`cargo test --lib --test mcp_stdio` 分别 501 passed / 5 ignored 和 2 passed；前端 `npm run build` 通过。假 core/adapter、审批拒绝、幂等、假凭据和未知延时覆盖实际测试。无 owner 的独立二进制手工 initialize / tools/list（32）/ tools/call status 明确返回 `UNAVAILABLE`，未启动 App 或更改网络。
+- 用户宿主代理/TUN 未接管。Windows／Linux 实际 IPC 权限、已签名 Helper 实机、真实跨模式流量、GUI 与多客户端并发和安装包仍待独立验收；GitHub PR checks 与本地/实机证据分别记录。操作方式见 [MCP-local-control](docs/MCP-local-control.md)。
