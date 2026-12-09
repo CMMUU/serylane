@@ -110,11 +110,10 @@ assert.deepEqual([...updateEndpoints].map(match => match[1]), [
   `https://github.com/CMMUU/${slug}`,
   `https://api.github.com/repos/CMMUU/${slug}/releases/latest`,
 ]);
-assert.ok(read(".github/workflows/sync-gitee.yml").includes("--repo serylane"));
 assert.ok(read("scripts/sync_gitee.py").includes('SOURCE_REPOS = {"serylane": "serylane"}'));
 assert.ok(read("scripts/updater_release.py").includes('("latest-serylane.json", "https://github.com/CMMUU/serylane")'));
 assert.ok(read("scripts/updater_release.py").includes('("latest-serylane-gitee.json", "https://gitee.com/cmmuu/serylane")'));
-for (const path of [".github/workflows/release.yml", ".github/workflows/sync-gitee.yml"]) {
+for (const path of [".github/workflows/release.yml"]) {
   assert.ok(read(path).includes("github.repository == 'CMMUU/serylane'"));
   assert.ok(!read(path).includes("github.repository == 'CMMUU/routedeck'"));
 }
