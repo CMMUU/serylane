@@ -81,10 +81,12 @@ public static class InstallerWindows {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr handle);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr handle, int id);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr handle);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr handle, int index);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wparam, StringBuilder text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr handle, uint message, IntPtr wparam, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("kernel32.dll", ExactSpelling=true)] static extern bool GetUserPreferredUILanguages(uint flags, out uint count, IntPtr buffer, ref uint size);
     public sealed class Window { public string Title; public bool Visible; public IntPtr Handle; }
     public static Window[] ForProcess(int process) {
@@ -111,19 +113,38 @@ public static class InstallerWindows {
             Marshal.FreeHGlobal(buffer);
         }
     }
+    // NSIS keeps the outer wizard handle while destroying and creating its
+    // inner page dialog. During this transition Next can still be enabled.
+    public static IntPtr WizardPage(IntPtr window) {
+        IntPtr page = IntPtr.Zero;
+        EnumChildWindows(window, (handle, unused) => {
+            if (GetParent(handle) == window && IsWindowVisible(handle)) {
+                var name = new StringBuilder(32);
+                GetClassName(handle, name, name.Capacity);
+                if (name.ToString() == "#32770") {
+                    page = handle;
+                    return false;
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return page;
+    }
     public static IntPtr LanguageList(IntPtr window) {
         IntPtr result = IntPtr.Zero;
         EnumChildWindows(window, (handle, unused) => {
             var name = new StringBuilder(32);
             GetClassName(handle, name, name.Capacity);
-            if (IsWindowVisible(handle) && name.ToString() == "ComboBox" &&
-                SendMessage(handle, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32() == 12) {
+            if (IsWindowVisible(handle) && name.ToString() == "ComboBox") {
                 result = handle;
                 return false;
             }
             return true;
         }, IntPtr.Zero);
         return result;
+    }
+    public static int LanguageChoiceCount(IntPtr list) {
+        return SendMessage(list, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32(); // CB_GETCOUNT.
     }
     public static string LanguageLabel(IntPtr list, int index) {
         var label = new StringBuilder(128);
@@ -157,14 +178,47 @@ public static class InstallerWindows {
     }
     public static bool PressButton(IntPtr window, int control) {
         IntPtr button = GetDlgItem(window, control);
-        return button != IntPtr.Zero && IsWindowEnabled(button)
+        return button != IntPtr.Zero && IsWindowVisible(button) && IsWindowEnabled(button)
             && PostMessage(window, 0x111, (IntPtr)control, button); // WM_COMMAND.
+    }
+    public static bool PressPageButton(IntPtr window, IntPtr page, int control) {
+        return page != IntPtr.Zero && WizardPage(window) == page && PressButton(window, control);
+    }
+    public static string[] DiagnosticText(IntPtr window) {
+        var found = new List<string>();
+        EnumChildWindows(window, (handle, unused) => {
+            var name = new StringBuilder(32);
+            GetClassName(handle, name, name.Capacity);
+            if (name.ToString() == "Static" || name.ToString() == "Button") {
+                var text = new StringBuilder(512);
+                UIntPtr result;
+                // A hung installer must not hang failure diagnostics too.
+                if (SendMessageTimeout(handle, 0xd, (IntPtr)text.Capacity, text, 2, 100, out result) != IntPtr.Zero && text.Length > 0)
+                    found.Add(name + ": " + text);
+            }
+            return found.Count < 30;
+        }, IntPtr.Zero);
+        return found.ToArray();
     }
 }
 '@
 function Run-Installer([string]$file, [string]$arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -WindowStyle Hidden
-    if (!$process.WaitForExit(180000)) { throw 'Installer did not finish within three minutes.' }
+    if (!$process.WaitForExit(180000)) {
+        Write-Host "Installer timeout: pid=$($process.Id); file=$file; args=$arguments"
+        try {
+            foreach ($window in [InstallerWindows]::ForProcess($process.Id)) {
+                Write-Host "Installer window: title=$($window.Title); visible=$($window.Visible); controls=$([InstallerWindows]::DiagnosticText($window.Handle) -join '; ')"
+            }
+            Write-Host "Related processes: $(@(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $process.Id -or $_.Name -match 'Serylane|RouteDeck|setup|uninstall' } | Select-Object ProcessId,ParentProcessId,Name,SessionId,ExecutablePath) | ConvertTo-Json -Compress)"
+            foreach ($key in @('HKCU:\Software\cmmuu\RouteDeck','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RouteDeck')) {
+                if (Test-Path -LiteralPath $key) {
+                    Write-Host "Installer registry $key : $((Get-ItemProperty -LiteralPath $key | Select-Object '(default)',DisplayVersion,MainBinaryName,InstallLocation,UninstallString) | ConvertTo-Json -Compress)"
+                }
+            }
+        } catch { Write-Host "Installer timeout diagnostic error: $_" }
+        throw 'Installer did not finish within three minutes.'
+    }
     if ($process.ExitCode -notin @(0,3010)) { throw "Installer failed with exit code $($process.ExitCode)." }
 }
 function Install-Package([string]$file, [string]$directory) {
@@ -227,16 +281,46 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
         if ($id -eq 'pt') { $id = 'pt-BR' }
         if ($id -in $choices) { $default = $id; break }
     }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $file -ArgumentList "/D=$directory" -PassThru
     $seen = $false
     $finished = $false
+    $observedPage = [IntPtr]::Zero
+    $advancedPage = [IntPtr]::Zero
+    $languagePage = [IntPtr]::Zero
+    $wizard = [IntPtr]::Zero
+    $cancelRequested = $false
+    $cancelConfirmed = $false
+    $navigation = [System.Collections.Generic.List[string]]::new()
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(140)
         while (!$process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
             foreach ($window in [InstallerWindows]::ForProcess($process.Id)) {
                 if (!$window.Visible) { continue }
-                $list = [InstallerWindows]::LanguageList($window.Handle)
+                if ($seen -and $cancel) {
+                    # Post Cancel only to the language page, and Yes only to a
+                    # subsequent confirmation dialog owned by this process.
+                    if (!$cancelRequested -and $window.Handle -eq $wizard) {
+                        $cancelRequested = [InstallerWindows]::PressPageButton($wizard, $languagePage, 2)
+                    } elseif ($cancelRequested -and !$cancelConfirmed -and $window.Handle -ne $wizard) {
+                        $cancelConfirmed = [InstallerWindows]::PressButton($window.Handle, 6)
+                    }
+                    continue
+                }
+                $page = [InstallerWindows]::WizardPage($window.Handle)
+                # A queued WM_COMMAND is asynchronous. Do not advance a missing
+                # page or send a second Next while the old page is still visible:
+                # that command can be delivered to the next, uninspected page.
+                if ($page -eq [IntPtr]::Zero -or $page -eq $advancedPage) { continue }
+                if ($page -ne $observedPage) {
+                    $observedPage = $page
+                    $navigation.Add("$($timer.ElapsedMilliseconds)ms observed page=$page")
+                    continue
+                }
+                $list = [InstallerWindows]::LanguageList($page)
                 if ($list -ne [IntPtr]::Zero -and !$seen) {
+                    # The language control must be populated before we advance.
+                    if ([InstallerWindows]::LanguageChoiceCount($list) -ne ($choices.Count + 1)) { continue }
                     for ($index = 0; $index -lt $choices.Count; $index++) {
                         if ([InstallerWindows]::LanguageLabel($list, $index) -cne $languageManifest[$index].name) {
                             throw "The native setup language label differs at index $index."
@@ -250,23 +334,30 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
                         throw "The native setup did not preselect the system match ($default)."
                     }
                     $seen = $true
+                    $languagePage = $page
+                    $wizard = $window.Handle
                     [InstallerWindows]::SelectLanguage($list, [array]::IndexOf($choices, 'ja'))
-                    if ($cancel) { [void][InstallerWindows]::PressButton($window.Handle, 2); continue }
+                    if ($cancel) {
+                        $cancelRequested = [InstallerWindows]::PressPageButton($wizard, $languagePage, 2)
+                        continue
+                    }
                 }
-                if ($seen -and $cancel) {
-                    [void][InstallerWindows]::PressButton($window.Handle, 6)
-                    continue
+                if ([InstallerWindows]::UncheckRunApplication($page)) { $finished = $true }
+                if ([InstallerWindows]::PressPageButton($window.Handle, $page, 1)) {
+                    $advancedPage = $page
+                    $navigation.Add("$($timer.ElapsedMilliseconds)ms advanced page=$page")
                 }
-                if ([InstallerWindows]::UncheckRunApplication($window.Handle)) { $finished = $true }
-                [void][InstallerWindows]::PressButton($window.Handle, 1)
             }
             Start-Sleep -Milliseconds 400
         }
         if (!$process.HasExited -or !$seen) {
             $exit = if ($process.HasExited) { $process.ExitCode } else { 'running' }
+            Write-Host "Interactive installer diagnostics: pid=$($process.Id); elapsedMs=$($timer.ElapsedMilliseconds); userInteractive=$([Environment]::UserInteractive); session=$((Get-Process -Id $PID).SessionId); binaryPresent=$(Test-Path -LiteralPath (Join-Path $directory 'serylane.exe')); languageHandoffPresent=$(Test-Path -LiteralPath $handoff)."
+            Write-Host "Wizard navigation: $($navigation -join '; ')"
             throw "The interactive installer did not reach the language page and exit. Exit=$exit; languagePageSeen=$seen; cancel=$cancel."
         }
         if ($cancel) {
+            if (!$cancelRequested) { throw 'The language page exited without the test successfully requesting cancellation.' }
             if ((Test-Path -LiteralPath $handoff) -or (Test-Path -LiteralPath $settings) -or (Test-Path -LiteralPath (Join-Path $directory 'serylane.exe'))) {
                 throw 'Cancel left an install language or application files.'
             }
