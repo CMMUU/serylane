@@ -631,4 +631,18 @@ mod tests {
         assert!(validate("serylane_list_subscriptions", &json!({"pageSize":101})).is_none());
         assert!(validate("serylane_domain_route_apply",&json!({"enabled":false,"expectedRevision":9007199254740992u64,"profileId":null,"profileRevision":null,"requestId":Uuid::new_v4(),"approvalRef":"request"})).is_none());
     }
+    #[test]
+    fn pending_is_not_a_completed_result_and_output_rejects_unlisted_fields() {
+        let id = Uuid::new_v4();
+        let pending = Reply::success(
+            id,
+            json!({"phase":"accepted","terminal":false,"canCancel":false}),
+            "pending",
+        );
+        assert!(validate_output("serylane_proxy_start", &pending.payload));
+        assert!(!validate_output("serylane_status", &pending.payload));
+        let mut leaked = pending.payload;
+        leaked["result"]["controllerSecret"] = json!("fake-secret");
+        assert!(!validate_output("serylane_proxy_start", &leaked));
+    }
 }

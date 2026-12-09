@@ -133,6 +133,13 @@ fn running(app: &AppHandle) -> Result<RunningIdentity> {
 fn identity(app: &AppHandle, run: RunningIdentity) -> String {
     hash(&json!([app.state::<Owner>().salt, run]))
 }
+fn edit_token(app: &AppHandle, revision: &str) -> String {
+    hash(&json!([
+        app.state::<Owner>().salt,
+        "subscription-edit",
+        revision
+    ]))
+}
 fn live_scope(app: &AppHandle) -> Result<(Value, RunningIdentity)> {
     let store = storage(app)?;
     let persistent = store.state()?;
@@ -260,7 +267,7 @@ pub(super) async fn validate_preconditions(
                 id(args, "profileId")?,
             )
             .await?;
-            if edit.expected_revision != text(args, "expectedRevision")? {
+            if edit_token(app, &edit.expected_revision) != text(args, "expectedRevision")? {
                 return Err(conflict());
             }
         }
@@ -473,6 +480,12 @@ impl Secrets {
     }
 }
 
+async fn load_secrets(app: &AppHandle) -> Result<Secrets> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || Secrets::load(&app))
+        .await
+        .map_err(|_| unavailable())?
+}
 fn page(app: &AppHandle, call: &Call, items: Vec<Value>) -> Result<(Vec<Value>, Option<String>)> {
     let args = &call.arguments;
     let count = args["pageSize"].as_u64().unwrap_or(50) as usize;
@@ -675,11 +688,22 @@ fn receipt_status(app: &AppHandle, session: Uuid, operation: Uuid) -> Result<Val
             } else {
                 "pending"
             });
+            value["outcome"] = json!(if terminal
+                && s.valid
+                && s.phase == crate::node_test::Phase::Completed
+            {
+                "completed"
+            } else if terminal {
+                "unknown"
+            } else {
+                "pending"
+            });
             value["result"] = json!({"valid":s.valid,"measurements":s.nodes});
         } else {
             value["phase"] = json!("unknown");
             value["terminal"] = json!(true);
             value["verification"] = json!("unknown");
+            value["outcome"] = json!("unknown");
         }
     }
     Ok(value)
@@ -718,7 +742,7 @@ pub(super) async fn observe_node_task(app: &AppHandle, operation: Uuid, task: Uu
                 } else {
                     "unknown"
                 };
-                let response=Secrets::load(app).ok().map(|secrets|{
+                let response=load_secrets(app).await.ok().map(|secrets|{
                     let mut result=json!({"taskId":task,"phase":s.phase,"valid":s.valid,"measurements":s.nodes});
                     secrets.redact(&mut result);
                     Reply::success(operation,result,verification)
@@ -894,7 +918,7 @@ async fn run(
                 };
                 items.push(json!({"id":s.profile.id,"name":s.profile.display_name,"host":host,"active":s.active,
                     "revisionId":s.profile.active_revision_id,"nodeCount":s.summary.as_ref().map(|s|s.node_count),"revisionCount":s.revision_count,
-                    "editRevision":edit.expected_revision,"usage":status.and_then(|s|s.usage.as_ref()),"configObservedAt":config.and_then(|s|s.checked_at),
+                    "editRevision":edit_token(app,&edit.expected_revision),"usage":status.and_then(|s|s.usage.as_ref()),"configObservedAt":config.and_then(|s|s.checked_at),
                     "quotaObservedAt":quota.and_then(|s|s.checked_at),
                     "status":{"config":config.map(|s|if s.last_error.is_some(){"failed"}else if s.last_success_at.is_some(){"observed"}else{"unknown"}),
                     "quota":quota.map(|s|if s.last_error.is_some(){"failed"}else if s.last_success_at.is_some(){"observed"}else{"unknown"})}}));
@@ -937,7 +961,7 @@ async fn run(
             let pid = id(a, "profileId")?;
             let mut edit =
                 crate::subscription_edit::read_subscription_edit(app.clone(), pid).await?;
-            if edit.expected_revision != text(a, "expectedRevision")? {
+            if edit_token(app, &edit.expected_revision) != text(a, "expectedRevision")? {
                 return Err(conflict());
             }
             if let Some(name) = a["displayName"].as_str() {
@@ -951,7 +975,7 @@ async fn run(
             }
             let saved = crate::subscription_edit::save_subscription_edit(app.clone(), edit, true)?;
             Ok((
-                json!({"id":saved.profile_id,"name":saved.display_name,"revisionToken":saved.expected_revision,
+                json!({"id":saved.profile_id,"name":saved.display_name,"revisionToken":edit_token(app,&saved.expected_revision),
                 "requiresRefresh":a.get("subscriptionRef").is_some()||a.get("userAgentPreset").is_some()}),
                 "configured",
             ))
@@ -1493,7 +1517,7 @@ pub(super) async fn dispatch(
     }
     // Require the secret inventory *before* dispatch, and check again after a
     // new subscription/configuration commit before allowing any data out.
-    let Ok(mut secrets) = Secrets::load(app) else {
+    let Ok(mut secrets) = load_secrets(app).await else {
         return code(id, "CAPABILITY_UNAVAILABLE");
     };
     if let Some(url) = &context.subscription {
@@ -1501,7 +1525,7 @@ pub(super) async fn dispatch(
     }
     match run(app, session, id, call, context).await {
         Ok((mut result, verification)) => {
-            let Ok(latest) = Secrets::load(app) else {
+            let Ok(latest) = load_secrets(app).await else {
                 return Reply::error(
                     id,
                     "RESULT_UNKNOWN",

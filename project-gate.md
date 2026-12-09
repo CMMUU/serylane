@@ -146,5 +146,5 @@
 
 - 已确认官方 main `0023b6264551d1328d276ca7cd9f373687144a04`（0.7.54）为基线，独立分支和 PR；不合并、不发行、不改版本或 main。独立 stdio bridge 向同一 Tauri owner 下达 allowlist 请求，不持有应用存储、核心或 Helper。
 - 32 项输入/输出合同、可撤销本机配对、所有探测及写操作逐次可视批准、持久幂等收据、共享 CAS 和已有核心/网络控制服务。TUN 未授权不安装或打开系统授权设置。订阅凭据只在可信窗口登记；直接下载限公开 HTTPS，远端解析代理下载及活动档案删除明确拒绝。
-- L1 macOS ARM64 本机源码候选：`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过；`cargo test --lib --test mcp_stdio` 分别 501 passed / 5 ignored 和 2 passed；前端 `npm run build` 通过。假 core/adapter、审批拒绝、幂等、假凭据和未知延时覆盖实际测试。无 owner 的独立二进制手工 initialize / tools/list（32）/ tools/call status 明确返回 `UNAVAILABLE`，未启动 App 或更改网络。
+- L1 macOS ARM64 本机源码候选：`cargo fmt --check` 通过；`cargo clippy --all-targets -- -D warnings` 通过；`cargo test --lib --test mcp_stdio` 分别 503 passed / 5 ignored 和 2 passed，另以隔离原生 Mihomo `-t` 执行 1 项原 ignored 测试通过；前端 `npm run check` 通过。第一轮旧静态测试对重构前签名的断言失败，已保留原验收语义并加强共享服务和非交互 Helper 的断言，未禁用测试。假 core/adapter、审批拒绝、幂等、假凭据和未知延时覆盖实际测试。无候选 owner socket 的独立二进制手工 initialize / tools/list（32）/ tools/call status 明确返回 `UNAVAILABLE`；正式安装 App 的两个既有进程前后不变，未启动候选或更改网络。
 - 用户宿主代理/TUN 未接管。Windows／Linux 实际 IPC 权限、已签名 Helper 实机、真实跨模式流量、GUI 与多客户端并发和安装包仍待独立验收；GitHub PR checks 与本地/实机证据分别记录。操作方式见 [MCP-local-control](docs/MCP-local-control.md)。

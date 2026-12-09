@@ -46,7 +46,7 @@ struct SubscriptionRef {
     url: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Receipt {
     request_id: Uuid,
     tool: String,
@@ -63,6 +63,54 @@ struct Receipt {
     response: Option<Reply>,
 }
 impl Receipt {
+    fn valid_history(&self, key: Uuid, tools: &[mcp_contract::Tool]) -> bool {
+        self.request_id == key
+            && tools
+                .iter()
+                .any(|t| t.name == self.tool && t.level != Level::Read)
+            && self.digest.len() == 64
+            && self.digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(
+                self.phase.as_str(),
+                "running" | "task_running" | "completed" | "failed" | "unknown" | "cancelled"
+            )
+            && matches!(
+                self.verification.as_str(),
+                "pending" | "unknown" | "configured" | "verified" | "not_applicable"
+            )
+            && matches!(
+                self.outcome.as_str(),
+                "" | "pending"
+                    | "completed"
+                    | "unknown"
+                    | "not_applied"
+                    | "partial"
+                    | "rolled_back"
+            )
+            && self.error_code.as_ref().is_none_or(|code| {
+                matches!(
+                    code.as_str(),
+                    "AUTH_REQUIRED"
+                        | "FORBIDDEN"
+                        | "INVALID_INPUT"
+                        | "STATE_CONFLICT"
+                        | "NOT_FOUND"
+                        | "IO_ERROR"
+                        | "SUBSCRIPTION_ERROR"
+                        | "UPDATE_ERROR"
+                        | "CONFIG_ERROR"
+                        | "CORE_ERROR"
+                        | "NETWORK_CHECK_FAILED"
+                        | "PLATFORM_ERROR"
+                        | "TUN_START_FAILED"
+                        | "CAPABILITY_UNAVAILABLE"
+                        | "RESULT_UNKNOWN"
+                        | "BUSY"
+                        | "DEADLINE"
+                        | "UNAVAILABLE"
+                )
+            })
+    }
     fn terminal(&self) -> bool {
         !matches!(self.phase.as_str(), "running" | "task_running")
     }
@@ -129,7 +177,12 @@ impl State {
             let bytes = std::fs::read(path).map_err(|_| ())?;
             let receipts: BTreeMap<Uuid, Receipt> =
                 serde_json::from_slice(&bytes).map_err(|_| ())?;
-            if receipts.len() > MAX_RECEIPTS {
+            let tools = mcp_contract::tools();
+            if receipts.len() > MAX_RECEIPTS
+                || receipts
+                    .iter()
+                    .any(|(id, receipt)| !receipt.valid_history(*id, &tools))
+            {
                 return Err(());
             }
             Ok(receipts)

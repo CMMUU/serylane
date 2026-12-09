@@ -873,6 +873,38 @@ impl reqwest::dns::Resolve for PublicDns {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_subscription_transport_rejects_non_public_https_and_private_dns_addresses() {
+        use super::{public_ip, validate_public_url};
+        for url in [
+            "http://example.com/sub",
+            "https://127.0.0.1/sub",
+            "https://10.1.2.3/sub",
+            "https://[::1]/sub",
+            "https://169.254.169.254/latest",
+            "https://user:fixture@example.com",
+            "https://example.com:8443/sub",
+            "https://provider.local/sub",
+        ] {
+            assert!(validate_public_url(url).is_err(), "{url}");
+        }
+        assert!(validate_public_url("https://example.com/sub?token=fake").is_ok());
+        for ip in [
+            "0.0.0.0",
+            "100.64.0.1",
+            "192.168.1.1",
+            "172.16.0.1",
+            "198.18.0.1",
+            "203.0.113.1",
+            "fc00::1",
+            "::ffff:127.0.0.1",
+            "2001:db8::1",
+        ] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(public_ip("8.8.8.8".parse().unwrap()));
+        assert!(public_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
     use super::{
         parse_subscription_usage, response_usage, retry_delay, safe_subscription_error,
         validate_content, validate_subscription_url, SubscriptionFetcher,
