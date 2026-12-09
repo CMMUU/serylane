@@ -86,6 +86,7 @@ public static class InstallerWindows {
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wparam, StringBuilder text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr handle, uint message, IntPtr wparam, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("kernel32.dll", ExactSpelling=true)] static extern bool GetUserPreferredUILanguages(uint flags, out uint count, IntPtr buffer, ref uint size);
     public sealed class Window { public string Title; public bool Visible; public IntPtr Handle; }
     public static Window[] ForProcess(int process) {
@@ -183,11 +184,41 @@ public static class InstallerWindows {
     public static bool PressPageButton(IntPtr window, IntPtr page, int control) {
         return page != IntPtr.Zero && WizardPage(window) == page && PressButton(window, control);
     }
+    public static string[] DiagnosticText(IntPtr window) {
+        var found = new List<string>();
+        EnumChildWindows(window, (handle, unused) => {
+            var name = new StringBuilder(32);
+            GetClassName(handle, name, name.Capacity);
+            if (name.ToString() == "Static" || name.ToString() == "Button") {
+                var text = new StringBuilder(512);
+                UIntPtr result;
+                // A hung installer must not hang failure diagnostics too.
+                if (SendMessageTimeout(handle, 0xd, (IntPtr)text.Capacity, text, 2, 100, out result) != IntPtr.Zero && text.Length > 0)
+                    found.Add(name + ": " + text);
+            }
+            return found.Count < 30;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
 }
 '@
 function Run-Installer([string]$file, [string]$arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -WindowStyle Hidden
-    if (!$process.WaitForExit(180000)) { throw 'Installer did not finish within three minutes.' }
+    if (!$process.WaitForExit(180000)) {
+        Write-Host "Installer timeout: pid=$($process.Id); file=$file; args=$arguments"
+        try {
+            foreach ($window in [InstallerWindows]::ForProcess($process.Id)) {
+                Write-Host "Installer window: title=$($window.Title); visible=$($window.Visible); controls=$([InstallerWindows]::DiagnosticText($window.Handle) -join '; ')"
+            }
+            Write-Host "Related processes: $(@(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $process.Id -or $_.Name -match 'Serylane|RouteDeck|setup|uninstall' } | Select-Object ProcessId,ParentProcessId,Name,SessionId,ExecutablePath) | ConvertTo-Json -Compress)"
+            foreach ($key in @('HKCU:\Software\cmmuu\RouteDeck','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RouteDeck')) {
+                if (Test-Path -LiteralPath $key) {
+                    Write-Host "Installer registry $key : $((Get-ItemProperty -LiteralPath $key | Select-Object '(default)',DisplayVersion,MainBinaryName,InstallLocation,UninstallString) | ConvertTo-Json -Compress)"
+                }
+            }
+        } catch { Write-Host "Installer timeout diagnostic error: $_" }
+        throw 'Installer did not finish within three minutes.'
+    }
     if ($process.ExitCode -notin @(0,3010)) { throw "Installer failed with exit code $($process.ExitCode)." }
 }
 function Install-Package([string]$file, [string]$directory) {
