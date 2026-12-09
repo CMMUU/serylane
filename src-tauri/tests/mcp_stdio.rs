@@ -21,7 +21,9 @@ fn stdio_initializes_lists_all_contracts_and_rejects_arbitrary_invoke() {
     {
         let mut stdin = child.stdin.take().unwrap();
         for request in [
+            json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}),
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"integration fixture","version":"1"},"capabilities":{}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/list"}),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"serylane_proxy_start","arguments":{"confirmed":true}}}),
@@ -38,18 +40,25 @@ fn stdio_initializes_lists_all_contracts_and_rejects_arbitrary_invoke() {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(lines.len(), 4);
+    assert_eq!(lines.len(), 6);
+    assert_eq!(lines[0]["error"]["code"], -32602);
+    let lines = &lines[1..];
+    assert_eq!(lines[1]["error"]["code"], -32002);
+    assert_eq!(lines[4]["error"]["code"], -32602);
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "serylane-mcp");
-    let tools = lines[1]["result"]["tools"].as_array().unwrap();
+    let tools = lines[2]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 32);
     assert!(tools
         .iter()
         .all(|t| t["inputSchema"]["additionalProperties"] == false
-            && t["outputSchema"]["additionalProperties"] == false));
-    for line in &lines[2..] {
-        assert_eq!(line["result"]["isError"], true);
-        assert_eq!(line["result"]["structuredContent"]["code"], "INVALID_INPUT");
-    }
+            && t["outputSchema"]["anyOf"]
+                .as_array()
+                .is_some_and(|branches| branches
+                    .iter()
+                    .all(|b| b["additionalProperties"] == false))));
+    let line = &lines[3];
+    assert_eq!(line["result"]["isError"], true);
+    assert_eq!(line["result"]["structuredContent"]["code"], "INVALID_INPUT");
 }
 
 #[tokio::test]

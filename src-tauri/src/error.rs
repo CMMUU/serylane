@@ -5,6 +5,11 @@ pub type AppResult<T> = Result<T, AppError>;
 
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error("{cause}")]
+    Rollback {
+        cause: Box<AppError>,
+        restored: bool,
+    },
     #[error("TUN {stage}: {detail}")]
     TunStartup {
         stage: TunStage,
@@ -42,6 +47,7 @@ pub enum AppError {
 impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Rollback { cause, .. } => cause.code(),
             Self::TunStartup { .. } => "TUN_START_FAILED",
             Self::Startup { reason, .. } => match reason {
                 StartupReason::PortInUse | StartupReason::CoreNotReady => "CORE_ERROR",
@@ -63,6 +69,7 @@ impl AppError {
 
     pub fn stage(&self) -> &'static str {
         match self {
+            Self::Rollback { cause, .. } => cause.stage(),
             Self::TunStartup { stage, .. } => stage.code(),
             Self::Startup { reason, .. } => match reason {
                 StartupReason::PortInUse | StartupReason::CoreNotReady => "runtime",
@@ -80,7 +87,18 @@ impl AppError {
         }
     }
 
+    pub fn restored(&self) -> Option<bool> {
+        match self {
+            Self::Rollback { restored, .. } => Some(*restored),
+            Self::Startup { restored, .. } => *restored,
+            _ => None,
+        }
+    }
+
     pub fn retryable(&self) -> bool {
+        if let Self::Rollback { cause, .. } = self {
+            return cause.retryable();
+        }
         if let Self::TunStartup { retryable, .. } = self {
             return *retryable;
         }
@@ -100,6 +118,7 @@ impl AppError {
             message: crate::app_log::sanitize(&self.to_string()),
             user_message: Box::new(self.user_message()),
             retryable: self.retryable(),
+            restored: self.restored(),
         }
     }
 }
@@ -111,6 +130,8 @@ pub struct AppErrorDto {
     pub stage: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored: Option<bool>,
     pub user_message: Box<UserMessage>,
 }
 
@@ -177,6 +198,7 @@ impl AppError {
     }
     pub fn user_message(&self) -> UserMessage {
         let (title, description, action) = match self {
+            Self::Rollback { cause, .. } => return cause.user_message(),
             Self::TunStartup { stage, .. } => match stage {
                 TunStage::Interface => (
                     "TUN 网卡尚未就绪",

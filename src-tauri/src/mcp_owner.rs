@@ -4,7 +4,7 @@ use crate::{
     error::{AppError, AppErrorDto},
     mcp_contract::{self, Call, Level, Reply},
     mcp_transport,
-    storage::{self, AppStorage},
+    storage::AppStorage,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -26,12 +26,52 @@ const MAX_PENDING: usize = 32;
 const MAX_RECEIPTS: usize = 2048;
 const MAX_ACTIVE: usize = 4;
 
+#[derive(Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Grant {
+    tools: Vec<String>,
+    // None explicitly grants all profiles, including app-wide operations.
+    profiles: Option<Vec<Uuid>>,
+}
+impl Grant {
+    fn allows(&self, call: &Call) -> bool {
+        if !self.tools.contains(&call.name) {
+            return false;
+        }
+        let Some(profiles) = &self.profiles else {
+            return true;
+        };
+        match call.name.as_str() {
+            "serylane_list_subscriptions"
+            | "serylane_operation_status"
+            | "serylane_operation_cancel" => true,
+            "serylane_list_profiles" if call.arguments.get("profileId").is_none() => true,
+            "serylane_list_profiles"
+            | "serylane_subscription_edit"
+            | "serylane_subscription_refresh"
+            | "serylane_node_select"
+            | "serylane_node_auto"
+            | "serylane_node_latency"
+            | "serylane_node_test_start" => call
+                .arguments
+                .get("profileId")
+                .or_else(|| call.arguments["scope"].get("profileId"))
+                .and_then(Value::as_str)
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .is_some_and(|p| profiles.contains(&p)),
+            _ => false,
+        }
+    }
+}
 struct Pairing {
+    grant: Grant,
+    probes_left: usize,
     created: Instant,
     approved: bool,
     last_call: Option<Instant>,
 }
 struct Pending {
+    level: Level,
     session: Uuid,
     digest: String,
     tool: String,
@@ -141,6 +181,17 @@ struct State {
     subscriptions: BTreeMap<Uuid, SubscriptionRef>,
     receipts: BTreeMap<Uuid, Receipt>,
 }
+fn write_ledger(path: &std::path::Path, receipts: &BTreeMap<Uuid, Receipt>) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut file, receipts)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
 impl State {
     fn purge(&mut self) {
         self.sessions
@@ -154,7 +205,7 @@ impl State {
     }
     fn persist(&mut self) -> bool {
         if let Some(path) = self.ledger_path.as_ref() {
-            if storage::write_json_atomic(path, &self.receipts).is_ok() {
+            if write_ledger(path, &self.receipts).is_ok() {
                 return true;
             }
         }
@@ -169,6 +220,15 @@ impl State {
     fn load(&mut self, path: PathBuf) {
         self.ledger_path = Some(path.clone());
         let read = || -> Result<BTreeMap<Uuid, Receipt>, ()> {
+            let backup = path.with_file_name(format!(
+                ".{}.backup",
+                path.file_name().ok_or(())?.to_string_lossy()
+            ));
+            let path = if path.try_exists().map_err(|_| ())? {
+                path
+            } else {
+                backup
+            };
             match std::fs::metadata(&path) {
                 Ok(meta) if meta.len() <= 4 * 1024 * 1024 => (),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
@@ -215,6 +275,12 @@ impl Default for Owner {
     }
 }
 impl Owner {
+    pub(crate) fn load_ledger(&self, storage: &AppStorage) {
+        self.state().load(storage.mcp_ledger_path());
+    }
+    pub(crate) fn listener_ready(&self) {
+        self.state().ready = true;
+    }
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -236,20 +302,7 @@ fn digest(call: &Call) -> String {
     hash(&json!([call.name, params]))
 }
 fn code(id: Uuid, code: &str) -> Reply {
-    let message = match code {
-        "AUTH_REQUIRED" => "Authorize this bounded request in Serylane Settings > MCP.",
-        "FORBIDDEN" => "This local session or operation is not authorized.",
-        "BUSY" => "The owner is busy or its bounded request capacity was reached.",
-        "ID_REUSE" => "The request ID was already used with different arguments.",
-        "INVALID_INPUT" => "Unknown tool or invalid arguments.",
-        "STATE_CONFLICT" => "The expected state is no longer current. Read it again.",
-        "NOT_FOUND" => "The requested operation or resource is unavailable.",
-        "CAPABILITY_UNAVAILABLE" => {
-            "The requested capability is unavailable in the current owner state."
-        }
-        _ => "The operation could not be admitted.",
-    };
-    Reply::error(id, code, "admission", "not_applied", message)
+    Reply::error(id, code, "admission", "not_applied")
 }
 fn ui_guard(window: &WebviewWindow) -> Result<(), &'static str> {
     if window.label() != "main"
@@ -267,10 +320,16 @@ pub(crate) fn mcp_ui_state(window: WebviewWindow, app: AppHandle) -> Result<Valu
     let owner = app.state::<Owner>();
     let mut state = owner.state();
     state.purge();
+    let profiles = AppStorage::from_app(&app)
+        .and_then(|s| s.list_profiles())
+        .map_err(|_| "Profiles unavailable.")?
+        .into_iter()
+        .map(|p| json!({"id":p.id,"name":p.display_name}))
+        .collect::<Vec<_>>();
     Ok(
-        json!({"ready":state.ready,"enabled":state.enabled,"ledgerHealthy":state.ledger_healthy,
+        json!({"profiles":profiles,"tools":mcp_contract::tools().into_iter().map(|t|t.name).collect::<Vec<_>>(),"ready":state.ready,"enabled":state.enabled,"ledgerHealthy":state.ledger_healthy,
         "sessions":state.sessions.iter().map(|(id,p)|json!({"id":id,"approved":p.approved})).collect::<Vec<_>>(),
-        "pending":state.pending.iter().map(|(id,p)|json!({"requestId":id,"digest":p.digest,"session":p.session,"tool":p.tool,"preview":p.preview,"approved":p.reference.is_some()})).collect::<Vec<_>>()}),
+        "pending":state.pending.iter().map(|(id,p)|json!({"requestId":id,"digest":p.digest,"session":p.session,"tool":p.tool,"level":if p.level==Level::Disruptive{"W2"}else{"W1"},"preview":p.preview,"approved":p.reference.is_some()})).collect::<Vec<_>>()}),
     )
 }
 #[tauri::command]
@@ -297,6 +356,7 @@ pub(crate) fn mcp_ui_pair(
     app: AppHandle,
     session: Uuid,
     approved: bool,
+    grant: Option<Grant>,
 ) -> Result<(), &'static str> {
     ui_guard(&window)?;
     let owner = app.state::<Owner>();
@@ -306,11 +366,23 @@ pub(crate) fn mcp_ui_pair(
         return Err("MCP disabled.");
     }
     if approved {
-        state
+        let pair = state
             .sessions
             .get_mut(&session)
-            .ok_or("Pairing expired.")?
-            .approved = true;
+            .filter(|p| !p.approved)
+            .ok_or("Pairing expired.")?;
+        let grant = grant.ok_or("Select granted tools and profiles.")?;
+        if grant.tools.is_empty()
+            || grant
+                .tools
+                .iter()
+                .any(|name| !mcp_contract::tools().iter().any(|t| t.name == name))
+        {
+            return Err("Select registered tools.");
+        }
+        pair.grant = grant;
+        pair.probes_left = 16;
+        pair.approved = true;
     } else {
         state.sessions.remove(&session);
         state.purge();
@@ -407,12 +479,12 @@ pub(crate) fn mcp_ui_register_subscription(
 }
 
 pub(crate) fn start(app: AppHandle, storage: &AppStorage) {
-    app.state::<Owner>().state().load(storage.mcp_ledger_path());
+    app.state::<Owner>().load_ledger(storage);
     tauri::async_runtime::spawn(async move {
         let Ok(mut listener) = mcp_transport::Listener::bind().await else {
             return;
         };
-        app.state::<Owner>().state().ready = true;
+        app.state::<Owner>().listener_ready();
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_SESSIONS));
         loop {
             let stream = match listener.accept().await {
@@ -440,16 +512,8 @@ pub(crate) fn start(app: AppHandle, storage: &AppStorage) {
                             let name = call.name.clone();
                             let id = call.request_id();
                             let reply = handle(&app, session, call).await;
-                            if !reply.is_error
-                                && !mcp_contract::validate_output(&name, &reply.payload)
-                            {
-                                Reply::error(
-                                    id,
-                                    "RESULT_UNKNOWN",
-                                    "projection",
-                                    "unknown",
-                                    "Owner result did not satisfy the tool contract.",
-                                )
+                            if !reply.valid_for(&name) {
+                                Reply::error(id, "RESULT_UNKNOWN", "projection", "unknown")
                             } else {
                                 reply
                             }
@@ -485,6 +549,8 @@ enum Admission {
 }
 #[derive(Default)]
 pub(super) struct ApprovalContext {
+    profiles: Option<Vec<Uuid>>,
+    active_refresh_approved: bool,
     subscription: Option<String>,
     profile_etag: Option<String>,
 }
@@ -501,6 +567,8 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
             Pairing {
                 created: Instant::now(),
                 approved: false,
+                grant: Grant::default(),
+                probes_left: 0,
                 last_call: None,
             },
         );
@@ -513,6 +581,25 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
         reply.payload["pairingId"] = json!(session);
         return Admission::Reply(reply);
     }
+    if !pair.grant.allows(call) {
+        return refuse("FORBIDDEN");
+    }
+    let profiles = pair.grant.profiles.clone();
+    if profiles.is_some()
+        && call
+            .arguments
+            .get("operationId")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| {
+                !state
+                    .receipts
+                    .get(&id)
+                    .is_some_and(|r| r.session == session)
+            })
+    {
+        return refuse("FORBIDDEN");
+    }
     if pair
         .last_call
         .is_some_and(|last| last.elapsed() < Duration::from_millis(150))
@@ -521,7 +608,10 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
     }
     pair.last_call = Some(Instant::now());
     if level == Level::Read {
-        return Admission::Run(ApprovalContext::default());
+        return Admission::Run(ApprovalContext {
+            profiles,
+            ..Default::default()
+        });
     }
     let digest = digest(call);
     if let Some(receipt) = state.receipts.get(&id) {
@@ -544,7 +634,7 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
     {
         return refuse("BUSY");
     }
-    if call.arguments["approvalRef"] == "request" {
+    if level != Level::Probe && call.arguments["approvalRef"] == "request" {
         if let Some(pending) = state.pending.get(&id) {
             if pending.session != session {
                 return refuse("FORBIDDEN");
@@ -569,6 +659,7 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
         state.pending.insert(
             id,
             Pending {
+                level,
                 session,
                 digest,
                 tool: call.name.clone(),
@@ -580,22 +671,33 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
         );
         return refuse("AUTH_REQUIRED");
     }
-    let Some(pending) = state.pending.get(&id) else {
-        return refuse("AUTH_REQUIRED");
+    let profile_etag = if level == Level::Probe {
+        if pair.probes_left == 0 {
+            return refuse("BUSY");
+        }
+        pair.probes_left -= 1;
+        None
+    } else {
+        let Some(pending) = state.pending.get(&id) else {
+            return refuse("AUTH_REQUIRED");
+        };
+        if pending.level != level {
+            return refuse("STATE_CONFLICT");
+        }
+        if pending.session != session {
+            return refuse("FORBIDDEN");
+        }
+        if pending.digest != digest {
+            return refuse("ID_REUSE");
+        }
+        let reference = call.arguments["approvalRef"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        if reference.is_none() || reference != pending.reference {
+            return refuse("AUTH_REQUIRED");
+        }
+        pending.profile_etag.clone()
     };
-    if pending.session != session {
-        return refuse("FORBIDDEN");
-    }
-    if pending.digest != digest {
-        return refuse("ID_REUSE");
-    }
-    let reference = call.arguments["approvalRef"]
-        .as_str()
-        .and_then(|s| Uuid::parse_str(s).ok());
-    if reference.is_none() || reference != pending.reference {
-        return refuse("AUTH_REQUIRED");
-    }
-    let profile_etag = pending.profile_etag.clone();
     let subscription = if let Some(raw) = call.arguments.get("subscriptionRef") {
         let Some(reference) = raw.as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
             return refuse("INVALID_INPUT");
@@ -633,12 +735,14 @@ fn admit(state: &mut State, session: Uuid, call: &Call, level: Level) -> Admissi
         return refuse("CAPABILITY_UNAVAILABLE");
     }
     Admission::Run(ApprovalContext {
+        active_refresh_approved: level == Level::Disruptive,
+        profiles,
         subscription,
         profile_etag,
     })
 }
 
-async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply {
+pub(crate) async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply {
     let id = call.request_id();
     let Some(tool) = mcp_contract::validate(&call.name, &call.arguments) else {
         return code(id, "INVALID_INPUT");
@@ -647,7 +751,25 @@ async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply {
         return Reply::unavailable(id);
     }
     let owner = app.state::<Owner>();
-    let admission = admit(&mut owner.state(), session, &call, tool.level);
+    let authorized_refresh = call.name == "serylane_subscription_refresh" && {
+        let mut state = owner.state();
+        state.purge();
+        state.enabled
+            && state
+                .sessions
+                .get(&session)
+                .is_some_and(|p| p.approved && p.grant.allows(&call))
+    };
+    let level = if authorized_refresh {
+        match AppStorage::from_app(app).and_then(|s| s.state()) {
+            Ok(st) if call.arguments["profileId"] != json!(st.active_profile_id) => Level::Write,
+            Ok(_) => Level::Disruptive,
+            Err(_) => return code(id, "CAPABILITY_UNAVAILABLE"),
+        }
+    } else {
+        tool.level
+    };
+    let admission = admit(&mut owner.state(), session, &call, level);
     let context = match admission {
         Admission::Reply(reply) => return reply,
         Admission::Run(context) => context,
@@ -671,13 +793,7 @@ async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply {
         .await
         {
             Ok(reply) => reply,
-            Err(_) => Reply::error(
-                id,
-                "DEADLINE",
-                "read",
-                "unknown",
-                "Owner read exceeded its time budget.",
-            ),
+            Err(_) => Reply::error(id, "DEADLINE", "read", "unknown"),
         };
     }
     let app = app.clone();
@@ -710,6 +826,8 @@ async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply {
                     reply.payload["outcome"].as_str().unwrap_or("unknown")
                 } else if receipt.task_id.is_some() {
                     "pending"
+                } else if receipt.verification == "unknown" {
+                    "unknown"
                 } else {
                     "completed"
                 }
@@ -717,7 +835,15 @@ async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply {
                 task_id = receipt.task_id;
                 receipt.response = Some(reply);
             }
-            let _ = state.persist();
+            if !state.persist() {
+                if let Some(r) = state.receipts.get_mut(&id) {
+                    r.response = None;
+                    r.phase = "unknown".into();
+                    r.outcome = "unknown".into();
+                    r.verification = "unknown".into();
+                    r.error_code = Some("IO_ERROR".into());
+                }
+            }
             task_id
         };
         if let Some(task) = task_id {
@@ -767,7 +893,9 @@ mod tests {
             Admission::Reply(_)
         ));
         assert!(state.pending.is_empty());
-        state.sessions.get_mut(&session).unwrap().approved = true;
+        let pair = state.sessions.get_mut(&session).unwrap();
+        pair.approved = true;
+        pair.grant.tools.push(call.name.clone());
         assert!(matches!(
             admit(&mut state, session, &call, Level::Disruptive),
             Admission::Reply(_)
@@ -785,6 +913,11 @@ mod tests {
             admit(&mut state, session, &call, Level::Disruptive),
             Admission::Reply(_)
         ));
+        std::fs::rename(
+            directory.path().join("receipts.json"),
+            directory.path().join(".receipts.json.backup"),
+        )
+        .unwrap();
         let mut restarted = State::default();
         restarted.load(directory.path().join("receipts.json"));
         assert_eq!(restarted.receipts[&id].phase, "unknown");
@@ -794,6 +927,55 @@ mod tests {
                 .contains("test")
         );
     }
+    #[test]
+    fn selected_profiles_tools_and_probe_quota_are_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State {
+            enabled: true,
+            ..Default::default()
+        };
+        state.load(dir.path().join("ledger"));
+        let session = Uuid::new_v4();
+        let profile = Uuid::new_v4();
+        let name = "serylane_node_latency";
+        let mut call = Call {
+            name: name.into(),
+            arguments: json!({"requestId":Uuid::new_v4(),"scope":{"profileId":profile,"revisionId":Uuid::new_v4(),"modeRevision":Uuid::new_v4(),"runtimeIdentity":"fixture"},"node":"fixture","probe":"latency"}),
+        };
+        assert!(mcp_contract::validate(name, &call.arguments).is_some());
+        state.sessions.insert(
+            session,
+            Pairing {
+                approved: true,
+                created: Instant::now(),
+                last_call: None,
+                probes_left: 1,
+                grant: Grant {
+                    tools: vec![name.into()],
+                    profiles: Some(vec![profile]),
+                },
+            },
+        );
+        assert!(matches!(
+            admit(&mut state, session, &call, Level::Probe),
+            Admission::Run(_)
+        ));
+        for (tool, pid, code) in [
+            (name, profile, "BUSY"),
+            (name, Uuid::new_v4(), "FORBIDDEN"),
+            ("serylane_node_select", profile, "FORBIDDEN"),
+        ] {
+            call.name = tool.into();
+            call.arguments["scope"]["profileId"] = json!(pid);
+            call.arguments["requestId"] = json!(Uuid::new_v4());
+            state.sessions.get_mut(&session).unwrap().last_call = None;
+            let Admission::Reply(reply) = admit(&mut state, session, &call, Level::Probe) else {
+                panic!("unexpected dispatch")
+            };
+            assert_eq!(reply.payload["code"], code);
+        }
+    }
+
     #[test]
     fn fake_adapter_cannot_run_on_forged_expired_reused_or_revoked_approval() {
         let directory = tempfile::tempdir().unwrap();
@@ -809,6 +991,11 @@ mod tests {
             Pairing {
                 created: Instant::now(),
                 approved: true,
+                grant: Grant {
+                    tools: vec!["serylane_node_select".into()],
+                    profiles: None,
+                },
+                probes_left: 16,
                 last_call: None,
             },
         );

@@ -125,7 +125,7 @@ pub(crate) fn release_crashed_system_proxy(app: &AppHandle, port: u16) -> AppRes
     let current = capture_system_proxy()?;
     if resume_pac_enabled(&current)?
         || !proxy_matches_port(&current, port)
-        || !deletion_snapshot_owned(&saved, &current, port)
+        || !legacy_snapshot_owned(&saved, &current, port)
     {
         // Another client took over. Retire only our saved snapshot: a later
         // normal quit must not restore it over that client's live settings.
@@ -322,7 +322,7 @@ pub(crate) fn verify_profile_deletion_cleanup(app: &AppHandle) -> AppResult<()> 
             let port = crate::storage::AppStorage::from_app(app)?
                 .settings()?
                 .mixed_port;
-            if !deletion_snapshot_owned(&saved, &current, port) {
+            if !legacy_snapshot_owned(&saved, &current, port) {
                 return Err(AppError::Conflict("系统代理已被其他设置修改，当前配置尚未删除。请先核对系统代理，避免覆盖其他应用的设置。".into()));
             }
         }
@@ -333,7 +333,7 @@ pub(crate) fn verify_profile_deletion_cleanup(app: &AppHandle) -> AppResult<()> 
 }
 
 #[cfg(any(not(windows), test))]
-fn deletion_snapshot_owned(
+fn legacy_snapshot_owned(
     saved: &SystemProxySnapshot,
     current: &SystemProxySnapshot,
     port: u16,
@@ -382,6 +382,42 @@ fn deletion_snapshot_owned(
     &expected == current
 }
 
+#[cfg(any(not(windows), test))]
+fn legacy_restore_required(
+    saved: &SystemProxySnapshot,
+    current: &SystemProxySnapshot,
+    port: u16,
+    pac: bool,
+) -> AppResult<bool> {
+    if current == saved {
+        return Ok(false);
+    }
+    if pac || !legacy_snapshot_owned(saved, current, port) {
+        return Err(AppError::Conflict(
+            "系统代理已被其他设置修改，已保留当前设置。".into(),
+        ));
+    }
+    Ok(true)
+}
+
+pub(crate) fn ownership_fingerprint(app: &AppHandle) -> AppResult<String> {
+    use sha2::{Digest, Sha256};
+    let path = snapshot_path(app)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let _deadline = CommandDeadline::new(std::time::Duration::from_secs(3));
+    let mut digest = Sha256::new();
+    let current = capture_system_proxy()?;
+    #[cfg(target_os = "macos")]
+    digest.update([resume_pac_enabled(&current)? as u8]);
+    digest.update(serde_json::to_vec(&current).map_err(|e| AppError::Platform(e.to_string()))?);
+    match fs::read(path) {
+        Ok(saved) => digest.update(saved),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
 pub fn restore_system_proxy(app: &AppHandle) -> AppResult<SystemProxyStatus> {
     let path = snapshot_path(app)?;
     if !path.exists() {
@@ -400,7 +436,18 @@ pub fn restore_system_proxy(app: &AppHandle) -> AppResult<SystemProxyStatus> {
         #[cfg(not(target_os = "macos"))]
         let restored = false;
         if !restored {
-            restore_snapshot(&snapshot)?;
+            let current = capture_system_proxy()?;
+            let port = crate::storage::AppStorage::from_app(app)?
+                .settings()?
+                .mixed_port;
+            #[cfg(target_os = "macos")]
+            let pac = current != snapshot && resume_pac_enabled(&current)?;
+            #[cfg(not(target_os = "macos"))]
+            let pac = false;
+            if legacy_restore_required(&snapshot, &current, port, pac)? {
+                check_resume_baseline(&capture_system_proxy()?, Some(&current))?;
+                restore_snapshot(&snapshot)?;
+            }
         }
     }
     #[cfg(windows)]
@@ -479,7 +526,7 @@ pub fn checked_status(app: &AppHandle) -> AppResult<SystemProxyStatus> {
     };
     Ok(SystemProxyStatus {
         active,
-        snapshot_path: Some(path.display().to_string()),
+        snapshot_path: path.exists().then(|| path.display().to_string()),
         platform: std::env::consts::OS.to_string(),
     })
 }
@@ -1760,7 +1807,7 @@ mod profile_delete_ownership_tests {
                 ..Default::default()
             }],
         };
-        assert!(deletion_snapshot_owned(&original, &original, 7890));
+        assert!(!legacy_restore_required(&original, &original, 7890, false).unwrap());
         let mut current = original.clone();
         if let SystemProxySnapshot::Macos { services } = &mut current {
             let p = ProxyProtocolState {
@@ -1775,12 +1822,13 @@ mod profile_delete_ownership_tests {
                 .map(String::from)
                 .to_vec();
         }
-        assert!(deletion_snapshot_owned(&original, &current, 7890));
-        assert!(!deletion_snapshot_owned(&original, &current, 7891));
+        assert!(legacy_restore_required(&original, &current, 7890, false).unwrap());
+        assert!(legacy_restore_required(&original, &current, 7890, true).is_err());
+        assert!(!legacy_snapshot_owned(&original, &current, 7891));
         if let SystemProxySnapshot::Macos { services } = &mut current {
             services[0].bypass_domains.push("user-added.invalid".into());
         }
-        assert!(!deletion_snapshot_owned(&original, &current, 7890));
+        assert!(legacy_restore_required(&original, &current, 7890, false).is_err());
         let original = SystemProxySnapshot::Linux {
             values: BTreeMap::new(),
         };
@@ -1800,7 +1848,7 @@ mod profile_delete_ownership_tests {
                 "7890".into(),
             );
         }
-        assert!(deletion_snapshot_owned(
+        assert!(legacy_snapshot_owned(
             &original,
             &SystemProxySnapshot::Linux {
                 values: values.clone()
@@ -1808,7 +1856,7 @@ mod profile_delete_ownership_tests {
             7890
         ));
         values.insert("org.gnome.system.proxy|mode".into(), "'auto'".into());
-        assert!(!deletion_snapshot_owned(
+        assert!(!legacy_snapshot_owned(
             &original,
             &SystemProxySnapshot::Linux { values },
             7890

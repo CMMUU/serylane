@@ -1116,22 +1116,29 @@ async fn restore_after_failure(
     match restore.await {
         Ok(()) => {
             reloader.phase("rollback_verified", "OK");
-            if reloader.verifies_routes() {
+            let cause = if reloader.verifies_routes() {
                 AppError::Runtime(format!(
                     "本次路由应用未完成；旧核心规则已恢复并核对。{}",
                     runtime::redact(&error.to_string())
                 ))
             } else {
                 error
+            };
+            AppError::Rollback {
+                cause: Box::new(cause),
+                restored: true,
             }
         }
         Err(rollback) => {
             reloader.phase("rollback", rollback.code());
-            AppError::Runtime(format!(
-                "规则保存失败，且核心回滚失败：{}；{}",
-                runtime::redact(&error.to_string()),
-                runtime::redact(&rollback.to_string())
-            ))
+            AppError::Rollback {
+                restored: false,
+                cause: Box::new(AppError::Runtime(format!(
+                    "规则保存失败，且核心回滚失败：{}；{}",
+                    runtime::redact(&error.to_string()),
+                    runtime::redact(&rollback.to_string())
+                ))),
+            }
         }
     }
 }

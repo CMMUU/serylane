@@ -1936,6 +1936,8 @@ pub fn run() {
         .manage(user_rules::ConfigurationMutationGuard::default())
         .manage(mcp_owner::Owner::default())
         .setup(|app| {
+            let owner = storage::StorageOwner::acquire(&app.path().app_data_dir()?)?;
+            app.manage(owner);
             let storage = AppStorage::from_app(app.handle()).map_err(|error| error.to_string())?;
             mcp_owner::start(app.handle().clone(), &storage);
             storage

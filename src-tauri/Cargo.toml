@@ -112,3 +112,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 name = "macos_tray_native"
 path = "tests/macos_tray_native.rs"
 harness = false
+
+[[test]]
+name = "mcp_owner_native"
+path = "tests/mcp_owner_native.rs"
+harness = false

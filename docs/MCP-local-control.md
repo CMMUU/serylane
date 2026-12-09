@@ -32,8 +32,8 @@ describe a downloadable release or assert native OS takeover acceptance.
 5. Call `serylane_status`. When the owner is absent, the result is
    `UNAVAILABLE`. With the broker enabled but unpaired it returns
    `AUTH_REQUIRED` with a pairing ID. Refresh the Settings panel and approve
-   only the matching local client. The read grant covers redacted managed
-   profiles and expires after 30 minutes or revocation/exit.
+   only the matching local client. Select its tools and profiles. App-wide operations
+   require the all-profiles grant. Pairing expires after 30 minutes or revocation/exit.
 
 The bridge uses newline-delimited MCP JSON-RPC 2.0 over stdio. The local broker
 uses a same-user Unix socket (private directory, mode 0700, socket mode 0600,
@@ -43,7 +43,12 @@ handle, Mihomo runtime, Helper lease, or raw API.
 
 ## Approving a probe or write
 
-Every probe or write requires a fresh UUID `requestId`. The first explicit
+Select each permitted probe tool during pairing. Each session can start up to
+16 probes with distinct request IDs. Each write requires visible approval.
+Subscription refresh shows W1 for an inactive profile and W2 for an active
+profile. The owner checks the applicable approval again at commit.
+
+Every probe or write requires a fresh UUID `requestId`. For writes, the first explicit
 approval request uses `approvalRef: "request"` with all intended arguments.
 It only queues the approval preview and returns `AUTH_REQUIRED`; it cannot
 execute a mutation. Review the exact request and its impact in Serylane's visible
@@ -91,6 +96,10 @@ MCP capabilities.
 - Deleting an active profile remains a trusted app UI action. Non-active
   deletion uses revision guards. Subscription refresh may trigger previously
   enabled AI maintenance, which is included in the approval warning.
+- For profiles using external dynamic providers, the owner masks free-text
+  labels when it cannot inventory their credentials. Node tools use owner-issued
+  opaque names for dynamic groups and nodes. Pass those names back unchanged. Core output streams
+  retain bounded event categories.
 - Node/group probes are fixed product health targets and scoped to current
   owner state. The tool cannot accept arbitrary probe URLs or request bodies.
 - Unavailable live core/traffic observations return errors or explicit unknown
@@ -100,8 +109,8 @@ MCP capabilities.
 
 Run `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`,
 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`,
-and `cargo test --manifest-path src-tauri/Cargo.toml --lib --test mcp_stdio`.
+and `cargo test --manifest-path src-tauri/Cargo.toml --lib --test mcp_stdio --test mcp_owner_native`.
 The MCP tests use generated IDs, fake credentials, an isolated loopback fake
-core and a fake transport adapter. They do not prove a signed native Helper,
+core and a fake transport adapter. On macOS the native owner test pairs a scoped client through the native approval commands and reads back a real metadata edit in a disposable profile. They do not prove a signed native Helper,
 an elevated Windows owner, actual system proxy/TUN traffic, or an installed
 cross-platform MCP host. Those remain distinct real-device acceptance items.

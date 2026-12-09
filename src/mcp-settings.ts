@@ -5,8 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 export const mcpSettingsMarkup = `
   <article class="panel" id="mcp-settings-panel">
     <div class="panel-heading"><div><div class="section-label">MCP · LOCAL</div><h2>MCP 控制 / MCP control</h2></div></div>
-    <p class="hint">默认关闭。仅配对本机客户端；获取受管订阅与节点的脱敏状态。每次探测或写入须在此批准，可能中断网络的操作需特别核对。退出应用不会自动启动代理。</p>
-    <p class="hint">Off by default. Pair trusted local clients for redacted profile and node reads. Approve each probe or write here. Network operations can interrupt traffic. Closing a client never starts or stops the core.</p>
+    <p class="hint">默认关闭。仅配对本机客户端；获取受管订阅与节点的脱敏状态。所选探测工具每次配对最多使用 16 次；写入须逐次批准，可能中断网络的操作需特别核对。退出应用不会自动启动代理。</p>
+    <p class="hint">Off by default. Pair trusted local clients for redacted profile and node reads. Selected probes share a 16-call pairing quota. Approve writes individually. Network operations can interrupt traffic. Closing a client never starts or stops the core.</p>
     <p id="mcp-settings-status" role="status" aria-live="polite">MCP</p>
     <div class="toolbar">
       <button type="button" class="button button-primary" id="mcp-settings-enable">Enable / 启用</button>
@@ -25,8 +25,8 @@ export const mcpSettingsMarkup = `
   </article>`;
 
 type Session = { id: string; approved: boolean };
-type Pending = { requestId: string; digest: string; session: string; tool: string; preview: unknown; approved: boolean };
-type Broker = { ready: boolean; enabled: boolean; ledgerHealthy: boolean; sessions: Session[]; pending: Pending[] };
+type Pending = { requestId: string; digest: string; session: string; tool: string; level: string; preview: unknown; approved: boolean };
+type Broker = { tools: string[]; profiles: {id:string;name:string}[]; ready: boolean; enabled: boolean; ledgerHealthy: boolean; sessions: Session[]; pending: Pending[] };
 
 export function mountMcpSettings(root: HTMLElement) {
   const el = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!;
@@ -70,8 +70,26 @@ export function mountMcpSettings(root: HTMLElement) {
         const row = document.createElement("div");
         row.className = "panel";
         paragraph(row, `Local client / 本机客户端: ${session.id}`);
-        paragraph(row, session.approved ? "Approved · read redacted data of all managed profiles / 已配对，可读取全部受管脱敏数据" : "Pair only if this ID matches the client you started. / 核对客户端显示的 ID 再批准。");
-        if (!session.approved) button(row, "Pair for reads / 配对读取权限", () => invoke("mcp_ui_pair", { session: session.id, approved: true }));
+        paragraph(row, session.approved ? "Approved selected scope / 已授权所选范围" : "Pair only if this ID matches the client you started. / 核对客户端显示的 ID 再批准。");
+        if (!session.approved) {
+          const checkbox = (title: string) => {
+            const label = document.createElement("label");
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            label.append(box, document.createTextNode(title));
+            row.append(label);
+            return box;
+          };
+          const all = checkbox("All profiles and app-wide operations / 所有档案与全局操作");
+          const profiles = live.profiles.map(p => ({ id:p.id, box:checkbox(p.name) }));
+          const tools = live.tools.map(name => ({ name, box:checkbox(name) }));
+          button(row, "Pair selected scope / 批准所选范围", () => invoke("mcp_ui_pair", {
+            session:session.id, approved:true, grant:{
+              tools:tools.filter(t=>t.box.checked).map(t=>t.name),
+              profiles:all.checked ? null : profiles.filter(p=>p.box.checked).map(p=>p.id)
+            }
+          }));
+        }
         button(row, "Revoke / 撤销", () => invoke("mcp_ui_pair", { session: session.id, approved: false }));
         sessionList.append(row);
         if (session.approved) {
@@ -85,7 +103,7 @@ export function mountMcpSettings(root: HTMLElement) {
       for (const pending of live.pending) {
         const row = document.createElement("div");
         row.className = "panel";
-        paragraph(row, `Operation / 操作：${pending.tool}`);
+        paragraph(row, `Operation / 操作：${pending.tool} (${pending.level})`);
         paragraph(row, `Session / 会话：${pending.session}`);
         paragraph(row, "Review exact parameters. Network/profile/rules operations may reload the core, change routing, or interrupt connections. Refresh may also trigger already-enabled AI maintenance. / 请核对精确参数。涉及网络、配置和规则的操作可能重新加载核心、改变路由或中断连接。刷新可能触发已启用的 AI 策略维护。");
         const preview = document.createElement("pre");

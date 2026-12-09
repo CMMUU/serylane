@@ -983,7 +983,12 @@ fn spawn_log_reader<R: Read + Send + 'static>(
             } else {
                 "info"
             };
-            push_log(&logs, level, source, &crate::runtime::redact(&line));
+            push_log(
+                &logs,
+                level,
+                source,
+                crate::app_log::core_network_summary(level, &line).unwrap_or("Mihomo core event"),
+            );
         }
     });
 }

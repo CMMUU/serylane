@@ -458,7 +458,7 @@ pub async fn refresh_profile(
     {
         return Err(AppError::Conflict("Profile revision changed".into()));
     }
-    task.check_mcp_profile(&profile)?;
+    task.check_mcp_profile(&profile, storage.state()?.active_profile_id)?;
     let ProfileSource::RemoteSubscription { url, user_agent } = &profile.source else {
         return Err(AppError::Conflict("该配置不是远程订阅".to_string()));
     };
@@ -567,7 +567,7 @@ async fn refresh_subscription_candidate(
             "Profile revision changed during download".into(),
         ));
     }
-    task.check_mcp_profile(&current)?;
+    task.check_mcp_profile(&current, storage.state()?.active_profile_id)?;
     if !matches!(&current.source, ProfileSource::RemoteSubscription {url:now_url,user_agent:now_ua} if now_url == url && now_ua == user_agent)
         || current.subscription_source_updated_at != profile.subscription_source_updated_at
     {

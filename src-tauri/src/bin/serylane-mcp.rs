@@ -17,13 +17,7 @@ impl Bridge {
     async fn call(&mut self, call: Call) -> Reply {
         let id = call.request_id();
         if mcp_contract::validate(&call.name, &call.arguments).is_none() {
-            return Reply::error(
-                id,
-                "INVALID_INPUT",
-                "schema",
-                "not_applied",
-                "Unknown tool or invalid arguments.",
-            );
+            return Reply::error(id, "INVALID_INPUT", "schema", "not_applied");
         }
         if self.stream.is_none() {
             match tokio::time::timeout(Duration::from_secs(2), mcp_transport::connect()).await {
@@ -42,14 +36,10 @@ impl Bridge {
         })
         .await;
         match result {
-            Ok(Ok(reply))
-                if reply.is_error || mcp_contract::validate_output(&call.name, &reply.payload) =>
-            {
-                reply
-            }
+            Ok(Ok(reply)) if reply.valid_for(&call.name) => reply,
             _ => {
                 self.stream = None;
-                Reply::error(id,"RESULT_UNKNOWN","broker","unknown","The owner response was lost. Read status or the operation receipt; do not replay a write.")
+                Reply::error(id, "RESULT_UNKNOWN", "broker", "unknown")
             }
         }
     }
@@ -92,6 +82,7 @@ fn run() -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut initialized = false;
+    let mut ready = false;
     while let Some(line) = read_line(&mut input)? {
         let value: Value = match serde_json::from_slice(&line) {
             Ok(value) => value,
@@ -110,10 +101,21 @@ fn run() -> io::Result<()> {
         {
             rpc_error(Value::Null, -32600, "Invalid Request")
         } else if value.get("id").is_none() {
+            if initialized && method == Some("notifications/initialized") {
+                ready = true;
+            }
             // Notifications must not provoke a response or execute a tool.
             continue;
         } else {
             let result = match method.unwrap_or_default() {
+                "initialize"
+                    if !value["params"]["protocolVersion"].is_string()
+                        || !value["params"]["capabilities"].is_object()
+                        || !value["params"]["clientInfo"]["name"].is_string()
+                        || !value["params"]["clientInfo"]["version"].is_string() =>
+                {
+                    Err((-32602, "Invalid initialization parameters"))
+                }
                 "initialize" if !initialized => {
                     let requested = value["params"]["protocolVersion"]
                         .as_str()
@@ -127,6 +129,8 @@ fn run() -> io::Result<()> {
                         json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"serylane-mcp","version":env!("CARGO_PKG_VERSION")},"instructions":"Pair in the running Serylane Settings > MCP. To request a write approval, use approvalRef=request with an explicit UUID requestId, then approve the exact operation in Serylane and obtain its approved reference. Never replay an unknown write."}),
                     )
                 }
+                "initialize" => Err((-32600, "Already initialized")),
+                "tools/list" | "tools/call" if !ready => Err((-32002, "Initialization incomplete")),
                 "ping" => Ok(json!({})),
                 "tools/list" if initialized => Ok(mcp_contract::tool_list()),
                 "tools/call" if initialized => {
@@ -136,6 +140,9 @@ fn run() -> io::Result<()> {
                         p.entry("arguments").or_insert_with(|| json!({}));
                     }
                     match serde_json::from_value::<Call>(params) {
+                        Ok(call) if !mcp_contract::tools().iter().any(|t| t.name == call.name) => {
+                            Err((-32602, "Unknown tool"))
+                        }
                         Ok(call) => Ok(runtime.block_on(bridge.call(call)).mcp_result()),
                         Err(_) => Err((-32602, "Invalid tool call")),
                     }

@@ -1023,6 +1023,7 @@ async fn transact(
             Ok::<_, AppErrorDto>(())
         }
         .await;
+        error.restored = Some(recovery.is_ok());
         match recovery {
             Ok(()) => error.user_message.description.push_str(if stopped {
                 " 已恢复之前的网络模式与运行状态。"

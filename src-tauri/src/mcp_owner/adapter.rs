@@ -24,6 +24,7 @@ pub(super) struct Failure {
     code: &'static str,
     stage: &'static str,
     outcome: &'static str,
+    restored: Option<bool>,
 }
 impl Failure {
     fn new(code: &'static str) -> Self {
@@ -31,26 +32,28 @@ impl Failure {
             code,
             stage: "admission",
             outcome: "not_applied",
+            restored: None,
         }
     }
     fn response(self, id: Uuid) -> Reply {
-        Reply::error(id,self.code,self.stage,self.outcome,match self.code {
-            "CAPABILITY_UNAVAILABLE"=>"The capability or requested transport is unavailable.",
-            "STATE_CONFLICT"=>"State changed; read back before deciding on another operation.",
-            "AUTH_REQUIRED"=>"TUN requires a trusted user action in Serylane settings.",
-            "INVALID_INPUT"=>"Invalid tool argument or unsupported rule type.",
-            "FORBIDDEN"=>"This operation belongs to another session.",
-            "NOT_FOUND"=>"The requested resource or operation was not found.",
-            _=>"The owner could not verify this operation; read status before deciding what to do next.",
-        })
+        let mut reply = Reply::error(id, self.code, self.stage, self.outcome);
+        if let Some(restored) = self.restored {
+            reply.payload["rollback"] = json!({"restored":restored});
+        }
+        reply
     }
 }
 impl From<AppError> for Failure {
     fn from(e: AppError) -> Self {
         Self {
+            restored: e.restored(),
             code: e.code(),
             stage: e.stage(),
-            outcome: "unknown",
+            outcome: match e.restored() {
+                Some(true) => "rolled_back",
+                Some(false) => "partial",
+                None => "unknown",
+            },
         }
     }
 }
@@ -88,9 +91,16 @@ impl From<AppErrorDto> for Failure {
             _ => "owner",
         };
         Self {
+            restored: e.restored,
             code,
             stage,
-            outcome: if matches!(code, "AUTH_REQUIRED" | "CAPABILITY_UNAVAILABLE") {
+            outcome: if let Some(restored) = e.restored {
+                if restored {
+                    "rolled_back"
+                } else {
+                    "partial"
+                }
+            } else if matches!(code, "AUTH_REQUIRED" | "CAPABILITY_UNAVAILABLE") {
                 "not_applied"
             } else {
                 "unknown"
@@ -206,6 +216,11 @@ async fn network_fingerprint(app: &AppHandle) -> Result<Value> {
     }
     // This value remains within the owner. Only a salted opaque token is
     // returned; include all config identity and actual ownership fields.
+    let owner_app = app.clone();
+    let ownership_digest =
+        tokio::task::spawn_blocking(move || crate::platform::ownership_fingerprint(&owner_app))
+            .await
+            .map_err(|_| unavailable())??;
     Ok(json!([
         state.active_profile_id,
         state.active_revision_id,
@@ -224,7 +239,8 @@ async fn network_fingerprint(app: &AppHandle) -> Result<Value> {
         ownership.active,
         ownership.snapshot_path.is_some(),
         ingress,
-        resume
+        resume,
+        ownership_digest
     ]))
 }
 fn state_token(app: &AppHandle, fingerprint: &Value, expiry: i64) -> String {
@@ -349,11 +365,16 @@ pub(super) fn approval_profile_etag(
 // projection of DTOs below is allowed; this is a second line of defense for
 // names, notes and remote text that happen to contain account material.
 #[derive(Default)]
-struct Secrets(Vec<String>);
+struct Secrets {
+    values: Vec<String>,
+    external_providers: bool,
+    node_salt: Option<Uuid>,
+}
 impl Secrets {
     fn add(&mut self, value: &str) {
-        if !value.is_empty() && self.0.len() < 16384 && !self.0.iter().any(|x| x == value) {
-            self.0.push(value.to_owned());
+        if !value.is_empty() && self.values.len() < 16384 && !self.values.iter().any(|x| x == value)
+        {
+            self.values.push(value.to_owned());
         }
     }
     fn url(&mut self, raw: &str) {
@@ -417,8 +438,7 @@ impl Secrets {
             _ => (),
         }
     }
-    fn load(app: &AppHandle) -> Result<Self> {
-        let storage = storage(app)?;
+    fn inventory(storage: &AppStorage) -> Result<Self> {
         let mut secrets = Self::default();
         secrets.add(&storage.settings()?.controller_secret);
         if let Some(token) =
@@ -433,8 +453,8 @@ impl Secrets {
                 ProfileSource::LocalFile { source_path } => secrets.add(source_path),
                 _ => (),
             }
-            if let Some(revision) = p.active_revision_id {
-                let source = storage.load_revision_source(p.id, revision)?;
+            for revision in storage.list_revisions(p.id)? {
+                let source = storage.load_revision_source(p.id, revision.id)?;
                 bytes = bytes.saturating_add(source.len());
                 if bytes > 64 * 1024 * 1024 {
                     return Err(unavailable());
@@ -442,7 +462,13 @@ impl Secrets {
                 let doc: serde_yaml::Value =
                     serde_yaml::from_str(&source).map_err(|_| unavailable())?;
                 secrets.yaml(&doc, false);
-                if secrets.0.len() >= 16384 {
+                // An external provider can change independently of the saved revision.
+                // Its arbitrary display strings cannot be vouched for by this inventory.
+                secrets.external_providers |= doc
+                    .get("proxy-providers")
+                    .and_then(serde_yaml::Value::as_mapping)
+                    .is_some_and(|m| m.values().any(|p| p["type"].as_str() != Some("inline")));
+                if secrets.values.len() >= 16384 {
                     return Err(unavailable());
                 }
             }
@@ -452,14 +478,7 @@ impl Secrets {
     fn redact(&self, value: &mut Value) {
         match value {
             Value::String(text) => {
-                if self.0.iter().any(|s| {
-                    if s.len() < 4 {
-                        text == s
-                    } else {
-                        text.contains(s)
-                    }
-                }) || text.contains("://")
-                {
+                if self.values.iter().any(|s| text.contains(s)) || text.contains("://") {
                     *text = "[redacted]".into();
                 } else {
                     *text = crate::app_log::sanitize(text);
@@ -471,8 +490,47 @@ impl Secrets {
                 }
             }
             Value::Object(values) => {
-                for v in values.values_mut() {
-                    self.redact(v);
+                for (key, v) in values.iter_mut() {
+                    if self.external_providers
+                        && matches!(
+                            key.as_str(),
+                            "name"
+                                | "group"
+                                | "now"
+                                | "fixed"
+                                | "members"
+                                | "manualNode"
+                                | "effectiveNode"
+                                | "note"
+                                | "rule"
+                                | "payload"
+                                | "target"
+                                | "targets"
+                                | "host"
+                                | "domains"
+                                | "customDomains"
+                                | "type"
+                                | "groupType"
+                        )
+                    {
+                        let salt = if matches!(
+                            key.as_str(),
+                            "name"
+                                | "group"
+                                | "now"
+                                | "fixed"
+                                | "members"
+                                | "manualNode"
+                                | "effectiveNode"
+                        ) {
+                            self.node_salt
+                        } else {
+                            None
+                        };
+                        mask_text(v, salt);
+                    } else {
+                        self.redact(v);
+                    }
                 }
             }
             _ => (),
@@ -480,18 +538,70 @@ impl Secrets {
     }
 }
 
+fn node_reference(salt: Uuid, name: &str) -> String {
+    format!("mcp-node-{}", hash(&json!([salt, name])))
+}
+
+fn mask_text(value: &mut Value, salt: Option<Uuid>) {
+    match value {
+        Value::String(s) => {
+            *s = salt
+                .map(|salt| node_reference(salt, s))
+                .unwrap_or_else(|| "[redacted]".into())
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| mask_text(v, salt)),
+        _ => {}
+    }
+}
+
+async fn resolve_node_references(app: &AppHandle, call: &mut Call, salt: Uuid) -> Result<()> {
+    let references: Vec<_> = ["group", "node"]
+        .into_iter()
+        .filter_map(|key| {
+            call.arguments[key]
+                .as_str()
+                .filter(|s| s.starts_with("mcp-node-") && s.len() == 73)
+                .map(|v| (key, v.to_owned()))
+        })
+        .collect();
+    if references.is_empty() {
+        return Ok(());
+    }
+    let proxies = crate::node_selection::proxies(app).await?;
+    let nodes = proxies["proxies"].as_object().ok_or_else(unavailable)?;
+    for (key, reference) in references {
+        let name = nodes
+            .keys()
+            .find(|name| node_reference(salt, name) == reference)
+            .ok_or_else(not_found)?;
+        call.arguments[key] = json!(name);
+    }
+    Ok(())
+}
+
 async fn load_secrets(app: &AppHandle) -> Result<Secrets> {
     let app = app.clone();
-    tokio::task::spawn_blocking(move || Secrets::load(&app))
+    tokio::task::spawn_blocking(move || Secrets::inventory(&storage(&app)?))
         .await
         .map_err(|_| unavailable())?
 }
-fn page(app: &AppHandle, call: &Call, items: Vec<Value>) -> Result<(Vec<Value>, Option<String>)> {
+fn page(
+    app: &AppHandle,
+    call: &Call,
+    revision: Value,
+    items: Vec<Value>,
+) -> Result<(Vec<Value>, Option<String>)> {
     let args = &call.arguments;
     let count = args["pageSize"].as_u64().unwrap_or(50) as usize;
     let mut scope = args.clone();
     scope.as_object_mut().ok_or_else(invalid)?.remove("cursor");
-    let fingerprint = hash(&json!([app.state::<Owner>().salt, call.name, scope, items]));
+    let fingerprint = hash(&json!([
+        app.state::<Owner>().salt,
+        call.name,
+        scope,
+        revision,
+        items
+    ]));
     let start = if let Some(cursor) = args["cursor"].as_str() {
         let (offset, proof) = cursor.split_once(':').ok_or_else(conflict)?;
         if proof != fingerprint {
@@ -561,6 +671,13 @@ fn allowed_rules(value: &Value) -> Result<Vec<crate::user_rules::UserRule>> {
         return Err(invalid());
     }
     Ok(rules)
+}
+fn rule_issue(code: &str, message: &str) -> Value {
+    let row = message
+        .split_once("第 ")
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .and_then(|n| n.parse::<usize>().ok());
+    json!({"code":code,"row":row})
 }
 fn rules_state(s: crate::user_rules::UserRulesState) -> Value {
     json!({"revision":s.revision,"rules":s.rules,"historyCount":s.history.len(),"routingMode":s.routing_mode})
@@ -654,8 +771,12 @@ fn receipt_status(app: &AppHandle, session: Uuid, operation: Uuid) -> Result<Val
     let receipt = operation_receipt(app, operation)?;
     let mut value = receipt.status_value();
     if receipt.session == session {
-        if let Some(response) = &receipt.response {
-            value["result"] = response.payload.clone();
+        if let Some(response) = receipt
+            .response
+            .as_ref()
+            .filter(|r| !r.is_error && r.valid_for(&receipt.tool))
+        {
+            value["result"] = response.payload["result"].clone();
         }
     }
     if matches!(
@@ -743,7 +864,7 @@ pub(super) async fn observe_node_task(app: &AppHandle, operation: Uuid, task: Uu
                     "unknown"
                 };
                 let response=load_secrets(app).await.ok().map(|secrets|{
-                    let mut result=json!({"taskId":task,"phase":s.phase,"valid":s.valid,"measurements":s.nodes});
+                    let mut result=json!({"operationId":operation,"taskId":task,"phase":s.phase,"valid":s.valid,"measurements":s.nodes});
                     secrets.redact(&mut result);
                     Reply::success(operation,result,verification)
                 });
@@ -781,6 +902,8 @@ async fn run(
 ) -> Result<(Value, &'static str)> {
     let a = &call.arguments;
     let ApprovalContext {
+        active_refresh_approved,
+        profiles: granted_profiles,
         subscription,
         profile_etag,
     } = context;
@@ -879,12 +1002,18 @@ async fn run(
             ))
         }
         "serylane_list_profiles" => {
-            let active = store.state()?.active_profile_id;
+            let visible = |id: &Uuid| granted_profiles.as_ref().is_none_or(|ids| ids.contains(id));
+            let active = store.state()?.active_profile_id.filter(visible);
             if let Some(raw) = a.get("profileId") {
                 let details = profile_service::profile_details(app, decode(raw)?)?;
                 let revisions=details.revisions.iter().map(|r|json!({"id":r.id,"createdAt":r.fetched_at,
                     "validationValid":r.validation.valid,"nativeValidated":r.validation.native_core_validated})).collect();
-                let (items, cursor) = page(app, call, revisions)?;
+                let (items, cursor) = page(
+                    app,
+                    call,
+                    json!(details.profile.active_revision_id),
+                    revisions,
+                )?;
                 return Ok((
                     json!({"profiles":[profile(&details.profile)],"revisions":items,"active":active,"nextCursor":cursor}),
                     "not_applicable",
@@ -892,9 +1021,10 @@ async fn run(
             }
             let profiles = profile_service::list_profiles(app)?
                 .iter()
+                .filter(|p| visible(&p.id))
                 .map(profile)
                 .collect();
-            let (items, cursor) = page(app, call, profiles)?;
+            let (items, cursor) = page(app, call, json!(active), profiles)?;
             Ok((
                 json!({"profiles":items,"active":active,"nextCursor":cursor}),
                 "not_applicable",
@@ -904,6 +1034,12 @@ async fn run(
             let subscriptions = profile_service::list_subscriptions(app)?;
             let mut items = Vec::new();
             for s in subscriptions {
+                if granted_profiles
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&s.profile.id))
+                {
+                    continue;
+                }
                 let edit =
                     crate::subscription_edit::read_subscription_edit(app.clone(), s.profile.id)
                         .await?;
@@ -923,7 +1059,7 @@ async fn run(
                     "status":{"config":config.map(|s|if s.last_error.is_some(){"failed"}else if s.last_success_at.is_some(){"observed"}else{"unknown"}),
                     "quota":quota.map(|s|if s.last_error.is_some(){"failed"}else if s.last_success_at.is_some(){"observed"}else{"unknown"})}}));
             }
-            let (items, cursor) = page(app, call, items)?;
+            let (items, cursor) = page(app, call, Value::Null, items)?;
             Ok((json!({"items":items,"nextCursor":cursor}), "not_applicable"))
         }
         "serylane_subscription_import" => {
@@ -953,6 +1089,7 @@ async fn run(
             task.finish(result.as_ref().err());
             let result = result?;
             let mut v = operation(&result.operation);
+            v["operationId"] = json!(operation_id);
             v["created"] = json!(result.created);
             v["activated"] = json!(false);
             Ok((v, "configured"))
@@ -1000,13 +1137,14 @@ async fn run(
                 Some(app.clone()),
             )?;
             task.restrict_mcp(Some(revision));
-            task.bind_mcp_profile(profile_etag.ok_or_else(conflict)?);
+            task.bind_mcp_profile(profile_etag.ok_or_else(conflict)?, active_refresh_approved);
             let result = profile_service::refresh_profile(app, pid, &options, task.clone()).await;
             task.finish(result.as_ref().err());
             let result = result?;
             let active = store.state()?.active_profile_id == Some(pid);
             let mut v = operation(&result);
             v["active"] = json!(active);
+            v["operationId"] = json!(operation_id);
             v["autoMaintainAccepted"] = json!(crate::refresh_auto_maintain(app, &result));
             Ok((
                 v,
@@ -1073,8 +1211,31 @@ async fn run(
             if running(app)? != run || live_scope(app)?.0 != scope {
                 return Err(conflict());
             }
-            let rows = node_rows(&raw, a["group"].as_str())?;
-            let (mut page, cursor) = page(app, call, rows)?;
+            let mut rows = node_rows(&raw, a["group"].as_str())?;
+            let group = a["group"].as_str();
+            let policy = store.load_profile(id(&scope, "profileId")?)?.openai_policy;
+            for row in rows.iter_mut().filter(|row| row["isGroup"] == false) {
+                let name = row["name"].as_str().unwrap_or_default();
+                row["eligible"] = if group == Some(crate::openai_stability::GROUP) {
+                    row["eligible"]
+                        .as_bool()
+                        .map(|budget| {
+                            budget
+                                && policy.enabled
+                                && crate::node_metadata::eligible(name)
+                                && policy.selected_nodes.iter().any(|n| n.name == name)
+                        })
+                        .into()
+                } else if let Some(group) = group {
+                    json!(
+                        crate::node_selection::validate_choice(&raw["proxies"][group], name)
+                            .is_ok()
+                    )
+                } else {
+                    Value::Null
+                };
+            }
+            let (mut page, cursor) = page(app, call, scope.clone(), rows)?;
             let (mut groups, mut nodes) = (Vec::new(), Vec::new());
             for mut row in page.drain(..) {
                 let is_group = row["isGroup"] == true;
@@ -1212,7 +1373,7 @@ async fn run(
             )
             .await?;
             Ok((
-                json!({"taskId":snap.id,"scope":scope,"phase":snap.phase,"expectedNodeCount":snap.nodes.len()}),
+                json!({"operationId":operation_id,"taskId":snap.id,"scope":scope,"phase":snap.phase,"expectedNodeCount":snap.nodes.len()}),
                 "pending",
             ))
         }
@@ -1285,6 +1446,7 @@ async fn run(
                     // cleanup. A successful intent write with later failure
                     // is partial, not a retryable or completed stop.
                     if call.name == "serylane_proxy_stop"
+                        && failure.outcome == "unknown"
                         && desired_before
                         && store.state().is_ok_and(|state| !state.desired_running)
                     {
@@ -1315,7 +1477,7 @@ async fn run(
                 "unknown"
             };
             Ok((
-                json!({"previousMode":previous,"networkMode":settings.network_mode,"runtimePhase":runtime.phase,
+                json!({"previousMode":previous,"networkMode":settings.network_mode,"phase":runtime.phase,"runtimePhase":runtime.phase,
                 "desiredRunning":state.desired_running,"ingress":ingress,"cleanupVerified":if call.name=="serylane_proxy_stop"{Some(stopped)}else{None},
                 "runtime":{"phase":runtime.phase,"running":runtime.phase==RuntimePhase::Running},
                 "network":{"mode":settings.network_mode,"systemProxyActive":snap.network.system_proxy_active,"tunActive":snap.network.tun_active},
@@ -1367,9 +1529,26 @@ async fn run(
             } else {
                 "configured"
             };
+            let effective = if store.state()?.active_profile_id != Some(pid) {
+                Some(false)
+            } else {
+                crate::domain_routing::verified_state(app)
+                    .await
+                    .ok()
+                    .and_then(|s| {
+                        if !s.document.enabled {
+                            Some(false)
+                        } else {
+                            match route(s)["verification"].as_str() {
+                                Some("verified") => Some(true),
+                                _ => None,
+                            }
+                        }
+                    })
+            };
             Ok((
                 json!({"mode":details.profile.routing_mode,"profileId":pid,"revisionId":details.profile.active_revision_id,
-                "verification":verification,"domainRouteEffective":null}),
+                "verification":verification,"domainRouteEffective":effective}),
                 verification,
             ))
         }
@@ -1428,26 +1607,34 @@ async fn run(
         "serylane_user_rules_list" => {
             if a["view"] == "user" {
                 let snapshot = crate::user_rules::get(app)?;
-                let (items, cursor) =
-                    page(app, call, snapshot.rules.iter().map(|r| json!(r)).collect())?;
+                let (items, cursor) = page(
+                    app,
+                    call,
+                    json!(snapshot.revision),
+                    snapshot.rules.iter().map(|r| json!(r)).collect(),
+                )?;
                 Ok((
                     json!({"revision":snapshot.revision,"items":items,"history":snapshot.history,"targets":snapshot.targets,
                     "routingMode":snapshot.routing_mode,"nextCursor":cursor}),
                     "not_applicable",
                 ))
             } else {
-                running(app)?;
+                let (scope, _) = live_scope(app)?;
                 let result = crate::get_rules(app.clone()).await?;
                 let rows=result["rules"].as_array().ok_or_else(unavailable)?.iter().map(|r|json!({"type":r["type"].as_str(),"payload":r["payload"].as_str(),"target":r["proxy"].as_str()})).collect();
-                let (items, cursor) = page(app, call, rows)?;
-                Ok((json!({"items":items,"nextCursor":cursor}), "verified"))
+                checked_scope(app, &scope)?;
+                let (items, cursor) = page(app, call, scope.clone(), rows)?;
+                Ok((
+                    json!({"items":items,"source":"controller","scope":scope,"nextCursor":cursor}),
+                    "verified",
+                ))
             }
         }
         "serylane_user_rules_validate" => {
             let result = crate::user_rules::validate(app, allowed_rules(&a["rules"])?).await?;
             Ok((
-                json!({"valid":result.valid,"errors":result.errors.iter().map(|_|"RULE_VALIDATION_ERROR").collect::<Vec<_>>(),
-                "warnings":result.warnings.iter().map(|_|"RULE_VALIDATION_WARNING").collect::<Vec<_>>(),"normalizedRules":result.normalized_rules}),
+                json!({"valid":result.valid,"errors":result.errors.iter().map(|message| rule_issue("RULE_VALIDATION_ERROR", message)).collect::<Vec<_>>(),
+                "warnings":result.warnings.iter().map(|message| rule_issue("RULE_VALIDATION_WARNING", message)).collect::<Vec<_>>(),"normalizedRules":result.normalized_rules}),
                 "not_applicable",
             ))
         }
@@ -1468,7 +1655,9 @@ async fn run(
                 .await?
             };
             let verification = config_verification(app).await;
-            Ok((rules_state(result), verification))
+            let mut result = rules_state(result);
+            result["verification"] = json!(verification);
+            Ok((result, verification))
         }
         "serylane_diagnostics" => {
             let checks = a["checks"].as_array().cloned().unwrap_or_else(|| {
@@ -1545,18 +1734,41 @@ pub(super) async fn dispatch(
     if let Some(url) = &context.subscription {
         secrets.url(url);
     }
-    match run(app, session, id, call, context).await {
+    let mut resolved = call.clone();
+    if call.name.starts_with("serylane_node") {
+        let salt = app.state::<Owner>().salt;
+        secrets.node_salt = Some(salt);
+        if secrets.external_providers {
+            if let Err(error) = resolve_node_references(app, &mut resolved, salt).await {
+                return error.response(id);
+            }
+        }
+    }
+    match run(app, session, id, &resolved, context).await {
         Ok((mut result, verification)) => {
             let Ok(latest) = load_secrets(app).await else {
-                return Reply::error(
-                    id,
-                    "RESULT_UNKNOWN",
-                    "projection",
-                    "unknown",
-                    "Result could not be safely projected; read state.",
-                );
+                return Reply::error(id, "RESULT_UNKNOWN", "projection", "unknown");
             };
-            secrets.0.extend(latest.0);
+            secrets.external_providers |= latest.external_providers;
+            secrets.values.extend(latest.values);
+            if let Some(source) = crate::mcp_contract::read_source(&call.name) {
+                result["source"] = result
+                    .get("source")
+                    .cloned()
+                    .unwrap_or_else(|| json!(source));
+                if result.get("scope").is_none() {
+                    result["scope"] = match call
+                        .arguments
+                        .get("profileId")
+                        .or_else(|| result.get("profileId"))
+                    {
+                        Some(id) => {
+                            json!({"profileId":id,"revisionId":result.get("profileRevision")})
+                        }
+                        None => json!({}),
+                    };
+                }
+            }
             secrets.redact(&mut result);
             Reply::success(id, result, verification)
         }
@@ -1567,6 +1779,65 @@ pub(super) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn historical_and_dynamic_credentials_are_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppStorage::from_root(dir.path().into()).unwrap();
+        let profile = store
+            .create_profile(
+                "test".into(),
+                ProfileSource::Inline {
+                    label: "test".into(),
+                },
+            )
+            .unwrap();
+        let old = "password: old-fixture
+proxy-providers: {vendor: {type: http}}";
+        store
+            .save_revision(
+                profile.id,
+                old,
+                old,
+                None,
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
+        let inventory = Secrets::inventory(&store).unwrap();
+        let mut view =
+            json!({"items":[{"note":"contains old-fixture","name":"external-dynamic-token"}]});
+        inventory.redact(&mut view);
+        assert_eq!(
+            view,
+            json!({"items":[{"note":"[redacted]","name":"[redacted]"}]})
+        );
+        assert!(inventory.values.iter().any(|v| v == "old-fixture"));
+        let salt = Uuid::new_v4();
+        let mut inventory = inventory;
+        inventory.node_salt = Some(salt);
+        let mut row = json!({"name":"external-dynamic-token","members":["external-dynamic-token"]});
+        inventory.redact(&mut row);
+        assert_eq!(row["name"], node_reference(salt, "external-dynamic-token"));
+        assert_eq!(row["members"][0], row["name"]);
+    }
+
+    #[test]
+    fn rollback_outcome_survives_both_error_adapters() {
+        for (restored, outcome) in [(true, "rolled_back"), (false, "partial")] {
+            let error = AppError::Rollback {
+                cause: Box::new(AppError::Config("fixture-secret".into())),
+                restored,
+            };
+            for failure in [Failure::from(error.dto()), Failure::from(error)] {
+                let reply = failure.response(Uuid::new_v4());
+                assert_eq!(reply.payload["outcome"], outcome);
+                assert_eq!(reply.payload["rollback"]["restored"], restored);
+                assert!(!reply.payload.to_string().contains("fixture-secret"));
+                assert!(reply.valid_for("serylane_user_rules_save"));
+            }
+        }
+    }
+
     #[test]
     fn fake_controller_and_credentials_are_projected_not_serialized() {
         let mut secrets = Secrets::default();
