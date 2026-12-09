@@ -888,7 +888,7 @@ pub(super) async fn observe_node_task(app: &AppHandle, operation: Uuid, task: Uu
                 r.error_code = Some("RESULT_UNKNOWN".into());
             }
         }
-        let _ = state.persist();
+        state.persist_progress(operation);
         return;
     }
 }

@@ -212,6 +212,18 @@ impl State {
         self.ledger_healthy = false;
         false
     }
+    fn persist_progress(&mut self, id: Uuid) {
+        if self.persist() {
+            return;
+        }
+        if let Some(r) = self.receipts.get_mut(&id) {
+            r.response = None;
+            r.phase = "unknown".into();
+            r.outcome = "unknown".into();
+            r.verification = "unknown".into();
+            r.error_code = Some("IO_ERROR".into());
+        }
+    }
     fn revoke(&mut self) {
         self.sessions.clear();
         self.pending.clear();
@@ -835,15 +847,7 @@ pub(crate) async fn handle(app: &AppHandle, session: Uuid, call: Call) -> Reply 
                 task_id = receipt.task_id;
                 receipt.response = Some(reply);
             }
-            if !state.persist() {
-                if let Some(r) = state.receipts.get_mut(&id) {
-                    r.response = None;
-                    r.phase = "unknown".into();
-                    r.outcome = "unknown".into();
-                    r.verification = "unknown".into();
-                    r.error_code = Some("IO_ERROR".into());
-                }
-            }
+            state.persist_progress(id);
             task_id
         };
         if let Some(task) = task_id {
@@ -921,6 +925,15 @@ mod tests {
         let mut restarted = State::default();
         restarted.load(directory.path().join("receipts.json"));
         assert_eq!(restarted.receipts[&id].phase, "unknown");
+        restarted.receipts.get_mut(&id).unwrap().phase = "completed".into();
+        restarted.ledger_path = Some(directory.path().to_path_buf());
+        restarted.persist_progress(id);
+        assert!(!restarted.ledger_healthy);
+        assert_eq!(
+            restarted.receipts[&id].error_code.as_deref(),
+            Some("IO_ERROR")
+        );
+        assert_eq!(restarted.receipts[&id].outcome, "unknown");
         assert!(
             !std::fs::read_to_string(directory.path().join("receipts.json"))
                 .unwrap()
