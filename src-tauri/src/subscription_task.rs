@@ -89,6 +89,8 @@ pub struct Task {
     started: Instant,
     state: Mutex<Snapshot>,
     app: Option<AppHandle>,
+    mcp_policy: std::sync::OnceLock<Option<Uuid>>,
+    mcp_profile_etag: std::sync::OnceLock<(String, bool)>,
 }
 impl Task {
     fn new(
@@ -102,6 +104,8 @@ impl Task {
             notify: tokio::sync::Notify::new(),
             started: Instant::now(),
             app,
+            mcp_policy: std::sync::OnceLock::new(),
+            mcp_profile_etag: std::sync::OnceLock::new(),
             state: Mutex::new(Snapshot {
                 id,
                 operation,
@@ -128,6 +132,34 @@ impl Task {
             value.elapsed_ms = self.started.elapsed().as_millis() as u64;
         }
         value
+    }
+    pub(crate) fn restrict_mcp(&self, expected: Option<Uuid>) {
+        let _ = self.mcp_policy.set(expected);
+    }
+    pub(crate) fn mcp_policy(&self) -> Option<Option<Uuid>> {
+        self.mcp_policy.get().copied()
+    }
+    pub(crate) fn bind_mcp_profile(&self, etag: String, active_approved: bool) {
+        let _ = self.mcp_profile_etag.set((etag, active_approved));
+    }
+    pub(crate) fn check_mcp_profile(
+        &self,
+        profile: &crate::models::ProfileRecord,
+        active: Option<Uuid>,
+    ) -> AppResult<()> {
+        if let Some((expected, active_approved)) = self.mcp_profile_etag.get() {
+            if active == Some(profile.id) && !active_approved {
+                return Err(AppError::Conflict(
+                    "Active refresh requires a new approval".into(),
+                ));
+            }
+            if crate::subscription_edit::revision(profile)? != *expected {
+                return Err(AppError::Conflict(
+                    "Approved subscription metadata changed".into(),
+                ));
+            }
+        }
+        Ok(())
     }
     fn update(&self, change: impl FnOnce(&mut Snapshot)) {
         let value = {
@@ -421,6 +453,27 @@ mod tests {
                 .finish(None);
         }
         assert_eq!(manager.tasks.lock().unwrap().len(), 32);
+    }
+    #[test]
+    fn inactive_refresh_permission_cannot_commit_after_profile_activation() {
+        let p = crate::models::ProfileRecord::new(
+            "test".into(),
+            crate::models::ProfileSource::Inline {
+                label: "test".into(),
+            },
+        );
+        for active_approved in [false, true] {
+            let task = Task::new(Uuid::new_v4(), "refresh", Some(p.id), None);
+            task.bind_mcp_profile(
+                crate::subscription_edit::revision(&p).unwrap(),
+                active_approved,
+            );
+            assert!(task.check_mcp_profile(&p, None).is_ok());
+            assert_eq!(
+                task.check_mcp_profile(&p, Some(p.id)).is_ok(),
+                active_approved
+            );
+        }
     }
     #[test]
     fn diagnostics_do_not_copy_secrets_from_error() {

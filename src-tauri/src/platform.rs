@@ -23,6 +23,12 @@ pub struct MacServiceProxyState {
     pub https: ProxyProtocolState,
     pub socks: ProxyProtocolState,
     pub bypass_domains: Vec<String>,
+    // Older leases predate these observations. An enabled live PAC or
+    // discovery flag must still prevent a legacy lease from authorizing a write.
+    #[serde(default)]
+    pub pac_enabled: bool,
+    #[serde(default)]
+    pub auto_discovery_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,33 +94,12 @@ pub(crate) fn prepare_automatic_proxy_resume(app: &AppHandle) -> AppResult<Resum
             None,
         ));
     }
-    #[cfg(target_os = "macos")]
-    if resume_pac_enabled(&baseline)? {
-        return Err(AppError::startup(
-            crate::error::StartupReason::ProxyChanged,
-            "系统已启用 PAC 或自动代理发现，自动恢复不会覆盖它",
-            None,
-        ));
-    }
     Ok(ResumeProxyGuard { baseline })
 }
 
-#[cfg(target_os = "macos")]
-fn resume_pac_enabled(baseline: &SystemProxySnapshot) -> AppResult<bool> {
-    if let SystemProxySnapshot::Macos { services } = baseline {
-        for service in services {
-            for query in ["-getautoproxyurl", "-getproxyautodiscovery"] {
-                let value = run_command("networksetup", &[query, &service.service])?;
-                if value.lines().any(|line| {
-                    line.trim().eq_ignore_ascii_case("Enabled: Yes")
-                        || line.trim().eq_ignore_ascii_case("Auto Proxy Discovery: On")
-                }) {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
+fn mac_automatic_proxy_enabled(snapshot: &SystemProxySnapshot) -> bool {
+    matches!(snapshot, SystemProxySnapshot::Macos { services }
+        if services.iter().any(|service| service.pac_enabled || service.auto_discovery_enabled))
 }
 
 #[cfg(target_os = "macos")]
@@ -123,17 +108,16 @@ pub(crate) fn release_crashed_system_proxy(app: &AppHandle, port: u16) -> AppRes
     let saved: SystemProxySnapshot =
         serde_json::from_slice(&fs::read(&path)?).map_err(|e| AppError::Platform(e.to_string()))?;
     let current = capture_system_proxy()?;
-    if resume_pac_enabled(&current)?
+    if mac_automatic_proxy_enabled(&current)
         || !proxy_matches_port(&current, port)
-        || !deletion_snapshot_owned(&saved, &current, port)
+        || !legacy_snapshot_owned(&saved, &current, port)
     {
         // Another client took over. Retire only our saved snapshot: a later
         // normal quit must not restore it over that client's live settings.
         fs::remove_file(&path)?;
         return Err(AppError::Conflict("系统代理已变化，保留当前设置".into()));
     }
-    check_resume_baseline(&capture_system_proxy()?, Some(&current))?;
-    restore_snapshot(&saved)?;
+    restore_if_unchanged(&current, capture_system_proxy, || restore_snapshot(&saved))?;
     fs::remove_file(path)?;
     Ok(())
 }
@@ -179,9 +163,12 @@ fn resume_proxy_available(snapshot: &SystemProxySnapshot, owned: bool) -> bool {
                     .as_deref()
                     .is_none_or(|value| value.trim().is_empty())
         }
-        SystemProxySnapshot::Macos { services } => services.iter().all(|service| {
-            !service.http.enabled && !service.https.enabled && !service.socks.enabled
-        }),
+        SystemProxySnapshot::Macos { services } => {
+            !mac_automatic_proxy_enabled(snapshot)
+                && services.iter().all(|service| {
+                    !service.http.enabled && !service.https.enabled && !service.socks.enabled
+                })
+        }
         SystemProxySnapshot::Linux { values } => values
             .get("org.gnome.system.proxy|mode")
             .is_some_and(|mode| mode.trim().trim_matches('\'') == "none"),
@@ -196,8 +183,12 @@ struct MacNetworkServiceEntry {
     enabled: bool,
 }
 
-pub fn enable_system_proxy(app: &AppHandle, port: u16) -> AppResult<SystemProxyStatus> {
-    enable_system_proxy_guarded(app, port, None, &mut false)
+pub fn enable_system_proxy(
+    app: &AppHandle,
+    port: u16,
+    mutation_started: &mut bool,
+) -> AppResult<SystemProxyStatus> {
+    enable_system_proxy_guarded(app, port, None, mutation_started)
 }
 
 fn check_resume_baseline(
@@ -322,7 +313,7 @@ pub(crate) fn verify_profile_deletion_cleanup(app: &AppHandle) -> AppResult<()> 
             let port = crate::storage::AppStorage::from_app(app)?
                 .settings()?
                 .mixed_port;
-            if !deletion_snapshot_owned(&saved, &current, port) {
+            if !legacy_snapshot_owned(&saved, &current, port) {
                 return Err(AppError::Conflict("系统代理已被其他设置修改，当前配置尚未删除。请先核对系统代理，避免覆盖其他应用的设置。".into()));
             }
         }
@@ -333,7 +324,7 @@ pub(crate) fn verify_profile_deletion_cleanup(app: &AppHandle) -> AppResult<()> 
 }
 
 #[cfg(any(not(windows), test))]
-fn deletion_snapshot_owned(
+fn legacy_snapshot_owned(
     saved: &SystemProxySnapshot,
     current: &SystemProxySnapshot,
     port: u16,
@@ -382,13 +373,65 @@ fn deletion_snapshot_owned(
     &expected == current
 }
 
-pub fn restore_system_proxy(app: &AppHandle) -> AppResult<SystemProxyStatus> {
+#[cfg(any(not(windows), test))]
+fn legacy_restore_required(
+    saved: &SystemProxySnapshot,
+    current: &SystemProxySnapshot,
+    port: u16,
+) -> AppResult<bool> {
+    if current == saved {
+        return Ok(false);
+    }
+    if mac_automatic_proxy_enabled(current) || !legacy_snapshot_owned(saved, current, port) {
+        return Err(AppError::Conflict(
+            "系统代理已被其他设置修改，已保留当前设置。".into(),
+        ));
+    }
+    Ok(true)
+}
+
+#[cfg(any(not(windows), test))]
+fn restore_if_unchanged(
+    baseline: &SystemProxySnapshot,
+    recapture: impl FnOnce() -> AppResult<SystemProxySnapshot>,
+    write: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    check_resume_baseline(&recapture()?, Some(baseline))?;
+    write()
+}
+
+pub(crate) fn ownership_fingerprint(app: &AppHandle) -> AppResult<String> {
+    use sha2::{Digest, Sha256};
     let path = snapshot_path(app)?;
-    if !path.exists() {
-        return Ok(status(app));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let _deadline = CommandDeadline::new(std::time::Duration::from_secs(3));
+    let mut digest = Sha256::new();
+    let current = capture_system_proxy()?;
+    digest.update(serde_json::to_vec(&current).map_err(|e| AppError::Platform(e.to_string()))?);
+    match fs::read(path) {
+        Ok(saved) => digest.update(saved),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// True confirms the expected settings; false records a different live state.
+/// None means there was no lease or the post-write observation was unavailable.
+pub fn restore_system_proxy(app: &AppHandle) -> AppResult<Option<bool>> {
+    restore_system_proxy_tracked(app, &mut false)
+}
+
+pub(crate) fn restore_system_proxy_tracked(
+    app: &AppHandle,
+    mutation_started: &mut bool,
+) -> AppResult<Option<bool>> {
+    let path = snapshot_path(app)?;
+    if !path.try_exists()? {
+        return Ok(None);
     }
     #[cfg(not(windows))]
-    {
+    let restored = {
         let snapshot: SystemProxySnapshot = serde_json::from_slice(&fs::read(&path)?)
             .map_err(|error| AppError::Platform(error.to_string()))?;
         #[cfg(target_os = "macos")]
@@ -399,12 +442,27 @@ pub fn restore_system_proxy(app: &AppHandle) -> AppResult<SystemProxyStatus> {
             });
         #[cfg(not(target_os = "macos"))]
         let restored = false;
-        if !restored {
-            restore_snapshot(&snapshot)?;
+        if restored {
+            *mutation_started = true;
+            observe_restoration(&snapshot)
+        } else {
+            let current = capture_system_proxy()?;
+            let port = crate::storage::AppStorage::from_app(app)?
+                .settings()?
+                .mixed_port;
+            if legacy_restore_required(&snapshot, &current, port)? {
+                restore_if_unchanged(&current, capture_system_proxy, || {
+                    *mutation_started = true;
+                    restore_snapshot(&snapshot)
+                })?;
+                observe_restoration(&snapshot)
+            } else {
+                Some(true) // The initial capture already matched the saved settings.
+            }
         }
-    }
+    };
     #[cfg(windows)]
-    {
+    let restored = {
         let saved: WindowsProxyLease = serde_json::from_slice(&fs::read(&path)?)
             .map_err(|error| AppError::Platform(error.to_string()))?;
         let current = capture_system_proxy()?;
@@ -421,13 +479,56 @@ pub fn restore_system_proxy(app: &AppHandle) -> AppResult<SystemProxyStatus> {
                 committed: false,
             };
             write_snapshot(&path, &restoring)?;
+            *mutation_started = true;
             restore_snapshot(&original)?;
+            observe_restoration(&original)
+        } else {
+            // A different owner may have taken over. Retire the lease and
+            // tell the caller whether the original state was already present.
+            Some(&current == saved.original())
         }
-        // Another client may have taken over. Discard our stale lease without
-        // overwriting the user's newer proxy selection.
-    }
+    };
     fs::remove_file(path)?;
-    Ok(status(app))
+    *mutation_started = true;
+    Ok(restored)
+}
+
+fn observe_restoration(expected: &SystemProxySnapshot) -> Option<bool> {
+    let current = capture_system_proxy().ok()?;
+    Some(restored_proxy_matches(expected, &current))
+}
+
+fn restored_proxy_matches(expected: &SystemProxySnapshot, current: &SystemProxySnapshot) -> bool {
+    if let (
+        SystemProxySnapshot::Macos { services },
+        SystemProxySnapshot::Macos { services: live },
+    ) = (expected, current)
+    {
+        // A helper lease may cover only the primary service. networksetup
+        // retains an inert endpoint when disabling an originally empty proxy.
+        return !services.is_empty()
+            && services.iter().all(|saved| {
+                live.iter().any(|now| {
+                    saved.service == now.service
+                        && saved.pac_enabled == now.pac_enabled
+                        && saved.auto_discovery_enabled == now.auto_discovery_enabled
+                        && saved.bypass_domains == now.bypass_domains
+                        && [
+                            (&saved.http, &now.http),
+                            (&saved.https, &now.https),
+                            (&saved.socks, &now.socks),
+                        ]
+                        .into_iter()
+                        .all(|(a, b)| {
+                            a == b
+                                || (!a.enabled
+                                    && !b.enabled
+                                    && (a.server.is_empty() || a.port == 0))
+                        })
+                })
+            });
+    }
+    expected == current
 }
 
 pub fn status(app: &AppHandle) -> SystemProxyStatus {
@@ -479,7 +580,7 @@ pub fn checked_status(app: &AppHandle) -> AppResult<SystemProxyStatus> {
     };
     Ok(SystemProxyStatus {
         active,
-        snapshot_path: Some(path.display().to_string()),
+        snapshot_path: path.exists().then(|| path.display().to_string()),
         platform: std::env::consts::OS.to_string(),
     })
 }
@@ -748,6 +849,12 @@ fn capture_system_proxy() -> AppResult<SystemProxySnapshot> {
                 https: mac_get_proxy(&service, "-getsecurewebproxy")?,
                 socks: mac_get_proxy(&service, "-getsocksfirewallproxy")?,
                 bypass_domains: mac_get_bypass(&service)?,
+                pac_enabled: mac_proxy_flag(&service, "-getautoproxyurl", "Enabled")?,
+                auto_discovery_enabled: mac_proxy_flag(
+                    &service,
+                    "-getproxyautodiscovery",
+                    "Auto Proxy Discovery",
+                )?,
                 service,
             })
         })
@@ -961,6 +1068,26 @@ fn mac_service_has_address(output: &str) -> bool {
 fn mac_get_proxy(service: &str, command: &str) -> AppResult<ProxyProtocolState> {
     let output = run_command("networksetup", &[command, service])?;
     Ok(parse_mac_proxy(&output))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_proxy_flag(service: &str, command: &str, key: &str) -> AppResult<bool> {
+    let output = run_command("networksetup", &[command, service])?;
+    // The PAC query also prints the URL. Retain only the named boolean.
+    output
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(name, value)| {
+            if !name.trim().eq_ignore_ascii_case(key) {
+                return None;
+            }
+            match value.trim().to_ascii_lowercase().as_str() {
+                "yes" | "on" => Some(true),
+                "no" | "off" => Some(false),
+                _ => None,
+            }
+        })
+        .ok_or_else(|| AppError::Platform("无法核对 macOS 自动代理状态".into()))
 }
 
 #[cfg(target_os = "macos")]
@@ -1337,7 +1464,7 @@ mod tests {
 /// persistence failures. Never expose snapshots or their possible credentials.
 pub(crate) fn proxy_transaction<T>(
     app: &AppHandle,
-    change: impl FnOnce() -> AppResult<T>,
+    change: impl FnOnce(&mut bool) -> AppResult<T>,
 ) -> AppResult<T> {
     let before = capture_system_proxy()?;
     let path = snapshot_path(app)?;
@@ -1346,7 +1473,7 @@ pub(crate) fn proxy_transaction<T>(
     } else {
         None
     };
-    complete_proxy_transaction(change(), || {
+    complete_proxy_transaction(change, || {
         restore_snapshot(&before)?;
         if capture_system_proxy()? != before {
             return Err(AppError::Platform(
@@ -1363,9 +1490,14 @@ pub(crate) fn proxy_transaction<T>(
     })
 }
 fn complete_proxy_transaction<T>(
-    result: AppResult<T>,
+    change: impl FnOnce(&mut bool) -> AppResult<T>,
     restore: impl FnOnce() -> AppResult<()>,
 ) -> AppResult<T> {
+    let mut mutation_started = false;
+    let result = change(&mut mutation_started);
+    if !mutation_started {
+        return result;
+    }
     result.map_err(|error| {
         AppError::startup(
             crate::error::StartupReason::ProxyApply,
@@ -1689,7 +1821,7 @@ mod local_proxy_transaction_tests {
     #[test]
     fn successful_changes_do_not_run_rollback() {
         assert_eq!(
-            complete_proxy_transaction(Ok(42), || panic!("unexpected rollback")).unwrap(),
+            complete_proxy_transaction(|_| Ok(42), || panic!("unexpected rollback")).unwrap(),
             42
         );
     }
@@ -1698,7 +1830,10 @@ mod local_proxy_transaction_tests {
         for restore_ok in [true, false] {
             let called = std::cell::Cell::new(0);
             let error = complete_proxy_transaction::<()>(
-                Err(AppError::Io("fixture save error".into())),
+                |started| {
+                    *started = true;
+                    Err(AppError::Io("fixture save error".into()))
+                },
                 || {
                     called.set(called.get() + 1);
                     if restore_ok {
@@ -1727,7 +1862,7 @@ mod local_proxy_transaction_tests {
             http: proxy.clone(),
             https: proxy.clone(),
             socks: proxy,
-            bypass_domains: vec![],
+            ..Default::default()
         };
         assert!(proxy_matches_port(
             &SystemProxySnapshot::Macos {
@@ -1752,15 +1887,13 @@ mod local_proxy_transaction_tests {
 #[cfg(test)]
 mod profile_delete_ownership_tests {
     use super::*;
-    #[test]
-    fn deletion_does_not_overwrite_new_proxy_or_bypass_settings() {
+    fn mac_proxy_snapshots() -> (SystemProxySnapshot, SystemProxySnapshot) {
         let original = SystemProxySnapshot::Macos {
             services: vec![MacServiceProxyState {
                 service: "Wi-Fi".into(),
                 ..Default::default()
             }],
         };
-        assert!(deletion_snapshot_owned(&original, &original, 7890));
         let mut current = original.clone();
         if let SystemProxySnapshot::Macos { services } = &mut current {
             let p = ProxyProtocolState {
@@ -1775,12 +1908,87 @@ mod profile_delete_ownership_tests {
                 .map(String::from)
                 .to_vec();
         }
-        assert!(deletion_snapshot_owned(&original, &current, 7890));
-        assert!(!deletion_snapshot_owned(&original, &current, 7891));
+        (original, current)
+    }
+
+    #[test]
+    fn mac_restoration_readback_accepts_only_the_expected_active_settings() {
+        let (saved, mut current) = mac_proxy_snapshots();
+        assert!(!restored_proxy_matches(&saved, &current));
+        let SystemProxySnapshot::Macos { services } = &mut current else {
+            unreachable!()
+        };
+        let service = &mut services[0];
+        service.bypass_domains.clear();
+        for protocol in [&mut service.http, &mut service.https, &mut service.socks] {
+            protocol.enabled = false;
+        }
+        assert!(restored_proxy_matches(&saved, &current)); // disabled endpoints may retain their address
+        let SystemProxySnapshot::Macos { services } = &mut current else {
+            unreachable!()
+        };
+        services[0].pac_enabled = true;
+        assert!(!restored_proxy_matches(&saved, &current));
+    }
+
+    #[test]
+    fn pac_or_discovery_change_at_final_recheck_performs_no_write() {
+        use std::cell::Cell;
+        let (original, baseline) = mac_proxy_snapshots();
+        for (pac, discovery) in [(true, false), (false, true), (false, false)] {
+            let mut latest = baseline.clone();
+            let SystemProxySnapshot::Macos { services } = &mut latest else {
+                unreachable!()
+            };
+            services[0].pac_enabled = pac;
+            services[0].auto_discovery_enabled = discovery;
+            let writes = Cell::new(0);
+            let result = complete_proxy_transaction(
+                |started| {
+                    assert!(legacy_restore_required(&original, &baseline, 7890)?);
+                    restore_if_unchanged(
+                        &baseline,
+                        || Ok(latest),
+                        || {
+                            *started = true;
+                            writes.set(writes.get() + 1);
+                            Ok(())
+                        },
+                    )
+                },
+                || panic!("a refused pre-write check must not roll back"),
+            );
+            assert_eq!(result.is_ok(), !pac && !discovery);
+            assert_eq!(writes.get(), usize::from(!pac && !discovery));
+        }
+    }
+
+    #[test]
+    fn old_mac_lease_is_readable_and_never_authorizes_an_enabled_pac() {
+        let (original, mut current) = mac_proxy_snapshots();
+        let mut legacy = serde_json::to_value(&original).unwrap();
+        let service = legacy["services"][0].as_object_mut().unwrap();
+        assert!(service.remove("pacEnabled").is_some());
+        assert!(service.remove("autoDiscoveryEnabled").is_some());
+        let saved = serde_json::from_value(legacy).unwrap();
+        assert!(legacy_restore_required(&saved, &current, 7890).unwrap());
+        let SystemProxySnapshot::Macos { services } = &mut current else {
+            unreachable!()
+        };
+        services[0].pac_enabled = true;
+        assert!(legacy_restore_required(&saved, &current, 7890).is_err());
+    }
+
+    #[test]
+    fn deletion_does_not_overwrite_new_proxy_or_bypass_settings() {
+        let (original, mut current) = mac_proxy_snapshots();
+        assert!(!legacy_restore_required(&original, &original, 7890).unwrap());
+        assert!(legacy_restore_required(&original, &current, 7890).unwrap());
+        assert!(!legacy_snapshot_owned(&original, &current, 7891));
         if let SystemProxySnapshot::Macos { services } = &mut current {
             services[0].bypass_domains.push("user-added.invalid".into());
         }
-        assert!(!deletion_snapshot_owned(&original, &current, 7890));
+        assert!(legacy_restore_required(&original, &current, 7890).is_err());
         let original = SystemProxySnapshot::Linux {
             values: BTreeMap::new(),
         };
@@ -1800,7 +2008,7 @@ mod profile_delete_ownership_tests {
                 "7890".into(),
             );
         }
-        assert!(deletion_snapshot_owned(
+        assert!(legacy_snapshot_owned(
             &original,
             &SystemProxySnapshot::Linux {
                 values: values.clone()
@@ -1808,7 +2016,7 @@ mod profile_delete_ownership_tests {
             7890
         ));
         values.insert("org.gnome.system.proxy|mode".into(), "'auto'".into());
-        assert!(!deletion_snapshot_owned(
+        assert!(!legacy_snapshot_owned(
             &original,
             &SystemProxySnapshot::Linux { values },
             7890

@@ -36,6 +36,10 @@ path = "src/bin/mihomo-tun-helper.rs"
 name = "serylane-login-helper"
 path = "src/bin/serylane-login-helper.rs"
 
+[[bin]]
+name = "serylane-mcp"
+path = "src/bin/serylane-mcp.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -76,7 +80,7 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["r
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = ["ApplicationModel", "ApplicationModel_Core", "Management_Deployment", "Data_Xml_Dom", "Foundation", "Storage", "Storage_Search", "Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_Threading", "Win32_System_WinRT"] }
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinInet", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
 winreg = "0.55"
 hyper-util = { version = "0.1.20", features = ["client-proxy"] }
 
@@ -86,11 +90,13 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 fontdue = "0.9.4"
 block2 = "0.6"
-libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAlert", "NSWorkspace", "NSRunningApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "NSApplication", "block2", "libc", "NSAttributedString", "NSImage", "NSButton", "NSCell", "NSControl", "NSFont", "NSFontDescriptor", "NSParagraphStyle", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSMenu", "NSMenuItem", "NSText", "NSUserInterfaceLayout", "NSView", "NSAccessibilityProtocols", "NSBitmapImageRep", "NSColor", "NSEvent", "NSGraphics", "NSImageRep", "NSScreen", "NSTextField", "NSVisualEffectView", "objc2-core-foundation", "objc2-quartz-core"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSDate", "NSError", "NSFileManager", "NSPropertyList", "NSURL", "NSAttributedString", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSString", "NSValue", "block2"] }
@@ -105,4 +111,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 [[test]]
 name = "macos_tray_native"
 path = "tests/macos_tray_native.rs"
+harness = false
+
+[[test]]
+name = "mcp_owner_native"
+path = "tests/mcp_owner_native.rs"
 harness = false

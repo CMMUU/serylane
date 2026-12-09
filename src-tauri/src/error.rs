@@ -1,10 +1,50 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub type AppResult<T> = Result<T, AppError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RollbackStatus {
+    pub restored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_restored: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_restored: Option<bool>,
+}
+
+impl RollbackStatus {
+    pub fn reported(restored: bool) -> Self {
+        Self {
+            restored,
+            files_restored: None,
+            core_restored: None,
+        }
+    }
+
+    pub fn files(restored: bool) -> Self {
+        Self {
+            files_restored: Some(restored),
+            ..Self::reported(restored)
+        }
+    }
+
+    pub fn core(restored: bool, files_restored: Option<bool>) -> Self {
+        Self {
+            restored: restored && files_restored.unwrap_or(true),
+            files_restored,
+            core_restored: Some(restored),
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum AppError {
+    #[error("{cause}")]
+    Rollback {
+        cause: Box<AppError>,
+        status: RollbackStatus,
+    },
     #[error("TUN {stage}: {detail}")]
     TunStartup {
         stage: TunStage,
@@ -42,6 +82,7 @@ pub enum AppError {
 impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Rollback { cause, .. } => cause.code(),
             Self::TunStartup { .. } => "TUN_START_FAILED",
             Self::Startup { reason, .. } => match reason {
                 StartupReason::PortInUse | StartupReason::CoreNotReady => "CORE_ERROR",
@@ -63,6 +104,7 @@ impl AppError {
 
     pub fn stage(&self) -> &'static str {
         match self {
+            Self::Rollback { cause, .. } => cause.stage(),
             Self::TunStartup { stage, .. } => stage.code(),
             Self::Startup { reason, .. } => match reason {
                 StartupReason::PortInUse | StartupReason::CoreNotReady => "runtime",
@@ -80,7 +122,22 @@ impl AppError {
         }
     }
 
+    pub(crate) fn rollback_status(&self) -> Option<RollbackStatus> {
+        match self {
+            Self::Rollback { status, .. } => Some(*status),
+            Self::Startup { restored, .. } => restored.map(RollbackStatus::reported),
+            _ => None,
+        }
+    }
+
+    pub fn restored(&self) -> Option<bool> {
+        self.rollback_status().map(|status| status.restored)
+    }
+
     pub fn retryable(&self) -> bool {
+        if let Self::Rollback { cause, .. } = self {
+            return cause.retryable();
+        }
         if let Self::TunStartup { retryable, .. } = self {
             return *retryable;
         }
@@ -100,6 +157,7 @@ impl AppError {
             message: crate::app_log::sanitize(&self.to_string()),
             user_message: Box::new(self.user_message()),
             retryable: self.retryable(),
+            rollback: self.rollback_status(),
         }
     }
 }
@@ -111,6 +169,8 @@ pub struct AppErrorDto {
     pub stage: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(flatten)]
+    pub(crate) rollback: Option<RollbackStatus>,
     pub user_message: Box<UserMessage>,
 }
 
@@ -177,6 +237,7 @@ impl AppError {
     }
     pub fn user_message(&self) -> UserMessage {
         let (title, description, action) = match self {
+            Self::Rollback { cause, .. } => return cause.user_message(),
             Self::TunStartup { stage, .. } => match stage {
                 TunStage::Interface => (
                     "TUN 网卡尚未就绪",

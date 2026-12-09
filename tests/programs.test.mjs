@@ -63,7 +63,11 @@ test("compatibility diagnostics never enable system routing for unrelated client
   const controller = readFileSync(new URL("../src-tauri/src/mihomo_api.rs", import.meta.url), "utf8");
   assert.doesNotMatch(cargo, /client-proxy-system/);
   assert.match(controller, /reqwest::Client::builder\(\)\s*\.no_proxy\(\)/);
-  assert.match(lib, /if result\.updated && result\.profile\.openai_policy\.auto_maintain/);
+  const followup = lib.slice(lib.indexOf("fn refresh_auto_maintain("), lib.indexOf("async fn activate_profile("));
+  assert.match(followup, /\(result\.updated && result\.profile\.openai_policy\.auto_maintain\)\s*\.then\(\|\| openai_policy::start_generation/);
+  assert.match(lib, /let _ = refresh_auto_maintain\(&app, &result\)/);
+  const external = readFileSync(new URL("../src-tauri/src/mcp_owner/adapter.rs", import.meta.url), "utf8");
+  assert.match(external, /crate::refresh_auto_maintain\(app, &result\)/);
 });
 
 test("bound application states explain installation failures rather than a generic missing file", () => {

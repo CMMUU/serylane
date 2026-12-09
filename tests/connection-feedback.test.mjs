@@ -84,8 +84,13 @@ test('System Proxy acceptance is independent of the external probe and helper UI
   assert.match(quick, /ReadDetail::Quick\(_\) => \(None, None\)/);
   assert.match(quick, /ReadDetail::Full => [\s\S]*verified_state\(app\)[\s\S]*read_tun_helper_status\(\)/);
   const execute = shared.slice(shared.indexOf('pub(crate) async fn execute('), shared.indexOf('pub(crate) async fn apply_route('));
-  assert.match(execute, /perform_network\(app, request\).await;[\s\S]*read\(app, ReadDetail::Quick\(None\)\).await/);
+  assert.match(execute, /execute_guarded\(app, request, None\).await/);
+  assert.match(execute, /Ok\(_configuration\) => \{[\s\S]*perform_network\(app, request, external.as_ref\(\)\).await;[\s\S]*read\(app, ReadDetail::Quick\(None\)\).await/);
   assert.match(execute, /drop\(slot\);[\s\S]*observe_after_action\(app\)/);
+  const external = read('src-tauri/src/mcp_owner/adapter.rs');
+  assert.match(external, /proxy_control::execute_guarded\(/);
+  assert.match(shared, /if interactive && cfg!\(target_os = "macos"\) && helper.state == TunHelperState::NotInstalled/);
+  assert.match(shared, /if !interactive \{[\s\S]*return Err\(error\);[\s\S]*tun_service::open_approval_settings/);
 
 });
 test('network health has cancellation and config/core attribution guards, no mutating work', () => {

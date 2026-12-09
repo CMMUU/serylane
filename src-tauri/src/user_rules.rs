@@ -2,7 +2,7 @@
 //! AppSettings only carries an in-memory overlay into every config builder.
 use crate::config::ProfileSummary;
 use crate::effective::{build_effective_config_with_policy, EffectiveConfig};
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, RollbackStatus};
 use crate::mihomo_api::MihomoApiClient;
 use crate::models::{AppSettings, OpenAiPolicy, RoutingMode, RuntimePhase};
 use crate::runtime::{self, MihomoRuntime};
@@ -1108,6 +1108,9 @@ async fn restore_after_failure(
     previous: &str,
     error: AppError,
 ) -> AppError {
+    let files_restored = error
+        .rollback_status()
+        .and_then(|status| status.files_restored);
     reloader.phase("rollback", "START");
     let restore = async {
         reloader.reload(previous).await?;
@@ -1116,22 +1119,29 @@ async fn restore_after_failure(
     match restore.await {
         Ok(()) => {
             reloader.phase("rollback_verified", "OK");
-            if reloader.verifies_routes() {
+            let cause = if reloader.verifies_routes() {
                 AppError::Runtime(format!(
                     "本次路由应用未完成；旧核心规则已恢复并核对。{}",
                     runtime::redact(&error.to_string())
                 ))
             } else {
                 error
+            };
+            AppError::Rollback {
+                cause: Box::new(cause),
+                status: RollbackStatus::core(true, files_restored),
             }
         }
         Err(rollback) => {
             reloader.phase("rollback", rollback.code());
-            AppError::Runtime(format!(
-                "规则保存失败，且核心回滚失败：{}；{}",
-                runtime::redact(&error.to_string()),
-                runtime::redact(&rollback.to_string())
-            ))
+            AppError::Rollback {
+                status: RollbackStatus::core(false, files_restored),
+                cause: Box::new(AppError::Runtime(format!(
+                    "规则保存失败，且核心回滚失败：{}；{}",
+                    runtime::redact(&error.to_string()),
+                    runtime::redact(&rollback.to_string())
+                ))),
+            }
         }
     }
 }
@@ -1199,6 +1209,37 @@ pub async fn rollback(
     save_with_permit(app, rules, expected_revision).await
 }
 
+fn restore_rule_files(
+    storage: &AppStorage,
+    original: &UserRulesDocument,
+    previous_config: Option<&str>,
+    write_error: AppError,
+) -> AppError {
+    // Either atomic write may already have replaced its file. Attempt both
+    // restorations even if the first fails, and keep that evidence for the core rollback.
+    let errors: Vec<_> = [
+        storage.save_user_rules(original),
+        storage.restore_active_runtime_config(previous_config),
+    ]
+    .into_iter()
+    .filter_map(Result::err)
+    .map(|error| error.to_string())
+    .collect();
+    let status = RollbackStatus::files(errors.is_empty());
+    let cause = if errors.is_empty() {
+        write_error
+    } else {
+        AppError::Io(format!(
+            "规则持久化失败，恢复原文件也失败：{write_error}；{}",
+            errors.join("；")
+        ))
+    };
+    AppError::Rollback {
+        cause: Box::new(cause),
+        status,
+    }
+}
+
 async fn save_with_permit(
     app: &AppHandle,
     rules: Vec<UserRule>,
@@ -1235,33 +1276,18 @@ async fn save_with_permit(
         &candidate,
         &previous,
         || {
-            let persist = storage.save_user_rules(&next).and_then(|()| {
-                if context.active {
-                    storage.restore_active_runtime_config(Some(&candidate))
-                } else {
-                    Ok(())
-                }
-            });
-            if let Err(write_error) = persist {
-                // Atomic writers may fail during post-replacement backup cleanup.
-                // Restore the previous authoritative document before runtime rollback.
-                let rollback_errors = [
-                    storage.save_user_rules(&current),
-                    storage.restore_active_runtime_config(previous_snapshot.as_deref()),
-                ]
-                .into_iter()
-                .filter_map(Result::err)
-                .map(|error| error.to_string())
-                .collect::<Vec<_>>();
-                if !rollback_errors.is_empty() {
-                    return Err(AppError::Io(format!(
-                        "规则持久化失败，恢复原文件也失败：{write_error}；{}",
-                        rollback_errors.join("；")
-                    )));
-                }
-                return Err(write_error);
-            }
-            Ok(())
+            storage
+                .save_user_rules(&next)
+                .and_then(|()| {
+                    if context.active {
+                        storage.restore_active_runtime_config(Some(&candidate))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|error| {
+                    restore_rule_files(&storage, &current, previous_snapshot.as_deref(), error)
+                })
         },
         || {
             let now = capture_context(app, &storage)?;
@@ -1766,6 +1792,76 @@ mod tests {
         assert!(result.is_err());
         assert!(!committed.get());
         assert_eq!(*runtime.calls.lock().expect("calls"), ["new", "old"]);
+    }
+
+    #[tokio::test]
+    async fn file_and_core_rollback_report_each_attempt_including_a_stopped_core() {
+        const RULES: &str = ".user-rules.json.backup";
+        const CONFIG: &str = "runtime/.active.yaml.backup";
+        for (blocked_file, core_restored) in [
+            (None, Some(true)),
+            (None, Some(false)),
+            (Some(RULES), Some(true)),
+            (Some(CONFIG), Some(true)),
+            (Some(CONFIG), Some(false)),
+            (None, None),
+            (Some(RULES), None),
+        ] {
+            let files_restored = blocked_file.is_none();
+            let fixture = Fixture::new();
+            let storage = &fixture.storage;
+            let original = UserRulesDocument::default();
+            storage.save_user_rules(&original).unwrap();
+            storage.restore_active_runtime_config(Some("old")).unwrap();
+            let next = original.next(vec![rule("one", "MATCH,REJECT")], 0).unwrap();
+            let reloader = core_restored.map(|ok| FakeReloader::new(if ok { &[] } else { &[2] }));
+            let error = transact(
+                reloader.as_ref(),
+                "new",
+                "old",
+                || {
+                    storage.save_user_rules(&next)?;
+                    storage.restore_active_runtime_config(Some("new"))?;
+                    if let Some(path) = blocked_file {
+                        // The atomic writer cannot replace a directory at its backup path.
+                        std::fs::create_dir(fixture.root.join(path))?;
+                    }
+                    Err(restore_rule_files(
+                        storage,
+                        &original,
+                        Some("old"),
+                        AppError::Io("fixture commit failure".into()),
+                    ))
+                },
+                || Ok(()),
+            )
+            .await
+            .unwrap_err();
+            let status = error.rollback_status().unwrap();
+            assert_eq!(status.files_restored, Some(files_restored));
+            assert_eq!(status.core_restored, core_restored);
+            assert_eq!(
+                status.restored,
+                files_restored && core_restored.unwrap_or(true)
+            );
+            let expected_revision = if blocked_file == Some(RULES) {
+                next.revision
+            } else {
+                original.revision
+            };
+            assert_eq!(storage.user_rules().unwrap().revision, expected_revision);
+            assert_eq!(
+                storage.active_runtime_config().unwrap().as_deref(),
+                Some(if blocked_file == Some(CONFIG) {
+                    "new"
+                } else {
+                    "old"
+                })
+            );
+            if let Some(reloader) = reloader {
+                assert_eq!(*reloader.calls.lock().unwrap(), ["new", "old"]);
+            }
+        }
     }
 
     #[tokio::test]

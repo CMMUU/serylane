@@ -1390,7 +1390,13 @@ fn push_log(logs: &Arc<Mutex<VecDeque<RuntimeLog>>>, level: &str, source: &str, 
             timestamp: Utc::now(),
             level: level.to_string(),
             source: source.to_string(),
-            message: redact(&message),
+            message: if source == "runtime" {
+                redact(&message)
+            } else {
+                crate::app_log::core_network_summary(level, &message)
+                    .unwrap_or("Mihomo core event")
+                    .into()
+            },
         });
         while lines.len() > MAX_LOG_LINES {
             lines.pop_front();
@@ -1403,8 +1409,8 @@ pub(crate) fn redact(value: &str) -> String {
     static UUID: OnceLock<Regex> = OnceLock::new();
     static SECRET_FIELD: OnceLock<Regex> = OnceLock::new();
     let value = URL_QUERY
-        .get_or_init(|| Regex::new(r"(https?://[^\s?]+)\?[^\s]+").expect("valid regex"))
-        .replace_all(value, "$1?[REDACTED]")
+        .get_or_init(|| Regex::new(r"(?i)[a-z][a-z0-9+.-]*://[^\s]+").expect("valid regex"))
+        .replace_all(value, "[REDACTED]")
         .to_string();
     let value = UUID
         .get_or_init(|| {
@@ -1506,9 +1512,29 @@ mod tests {
     }
 
     #[test]
+    fn core_stream_never_stores_raw_dynamic_credentials() {
+        use super::{push_log, Arc, Mutex, VecDeque};
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        for source in ["stdout", "stderr"] {
+            push_log(
+                &logs,
+                "warn",
+                source,
+                "external-node-password https://secret.invalid/path token-fixture".into(),
+            );
+        }
+        assert!(logs
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|line| line.message == "Mihomo core event"));
+    }
+
+    #[test]
     fn redacts_urls_and_uuids() {
         let input = "https://example.com/sub?token=secret 123e4567-e89b-12d3-a456-426614174000";
         let output = redact(input);
+        assert!(!output.contains("example.com/sub"));
         assert!(!output.contains("secret"));
         assert!(!output.contains("123e4567"));
         assert!(!redact("password: top-secret").contains("top-secret"));

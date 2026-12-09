@@ -29,7 +29,27 @@ pub struct AppStorage {
     root: PathBuf,
 }
 
+/// The process keeps this handle alive until all runtime services are gone.
+pub(crate) struct StorageOwner(#[allow(dead_code)] fs::File);
+
+impl StorageOwner {
+    pub(crate) fn acquire(root: &Path) -> std::io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(root.join(".storage-owner.lock"))?;
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
 impl AppStorage {
+    pub(crate) fn mcp_ledger_path(&self) -> PathBuf {
+        self.root.join("mcp-receipts-v1.json")
+    }
     pub(crate) fn app_log_path(&self) -> PathBuf {
         self.root.join("app-log-v1.json")
     }
@@ -38,6 +58,8 @@ impl AppStorage {
     }
 
     pub fn from_app(app: &AppHandle) -> AppResult<Self> {
+        app.try_state::<StorageOwner>()
+            .ok_or_else(|| AppError::Conflict("Storage owner is not ready".into()))?;
         let root = app
             .path()
             .app_data_dir()
@@ -768,7 +790,7 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> AppResult<T> {
     serde_json::from_slice(&content).map_err(|error| AppError::Io(error.to_string()))
 }
 
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
+pub(crate) fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
     let content =
         serde_json::to_vec_pretty(value).map_err(|error| AppError::Io(error.to_string()))?;
     write_private_atomic(path, &content)
@@ -852,6 +874,30 @@ fn secure_existing_tree(path: &Path) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn owner_lock_survives_contenders_and_is_released_after_process_death() {
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "SERYLANE_TEST_OWNER_LOCK";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = std::path::Path::new(&dir);
+            let _held = super::StorageOwner::acquire(dir).unwrap();
+            std::fs::write(dir.join("acquired"), []).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut child=Command::new(std::env::current_exe().unwrap()).args(["--exact","storage::tests::owner_lock_survives_contenders_and_is_released_after_process_death"]).env(CHILD,dir.path()).stdout(Stdio::null()).spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dir.path().join("acquired").exists() {
+            assert!(std::time::Instant::now() < deadline && child.try_wait().unwrap().is_none());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(super::StorageOwner::acquire(dir.path()).is_err());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let _owner = super::StorageOwner::acquire(dir.path()).unwrap();
+    }
+
     #[test]
     fn a_new_profile_prompts_until_the_system_preference_is_confirmed() {
         let directory = tempfile::tempdir().unwrap();

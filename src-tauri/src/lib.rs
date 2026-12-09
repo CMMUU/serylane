@@ -24,6 +24,9 @@ mod macos_upgrade;
 #[cfg(target_os = "macos")]
 mod macos_window_recovery;
 mod manual_outbound;
+pub mod mcp_contract;
+mod mcp_owner;
+pub mod mcp_transport;
 mod mihomo_api;
 mod models;
 mod network_safety;
@@ -440,10 +443,12 @@ async fn refresh_profile(
     .await
     .map_err(|e| task.error_dto(&e))?;
     task.finish(None);
-    if result.updated && result.profile.openai_policy.auto_maintain {
-        let _ = openai_policy::start_generation(&app, profile_id, true);
-    }
+    let _ = refresh_auto_maintain(&app, &result);
     Ok(result)
+}
+fn refresh_auto_maintain(app: &AppHandle, result: &ProfileOperationResult) -> Option<bool> {
+    (result.updated && result.profile.openai_policy.auto_maintain)
+        .then(|| openai_policy::start_generation(app, result.profile.id, true).is_ok())
 }
 
 #[tauri::command]
@@ -476,6 +481,16 @@ async fn delete_profile(
     profile_id: Uuid,
     confirmed: bool,
 ) -> Result<(), AppErrorDto> {
+    delete_profile_guarded(app, profile_id, confirmed, None, None).await
+}
+
+async fn delete_profile_guarded(
+    app: AppHandle,
+    profile_id: Uuid,
+    confirmed: bool,
+    expected: Option<Uuid>,
+    expected_metadata: Option<&str>,
+) -> Result<(), AppErrorDto> {
     if !confirmed {
         return Err(dto(AppError::InvalidInput(
             "请确认删除及其对当前代理的影响。".into(),
@@ -490,8 +505,25 @@ async fn delete_profile(
         // Deleting a backup must not cancel another profile's queued restoration.
         user_rules::acquire_configuration(&app).map_err(dto)?
     };
-    storage.load_profile(profile_id).map_err(dto)?;
+    let profile = storage.load_profile(profile_id).map_err(dto)?;
+    if let Some(etag) = expected_metadata {
+        if subscription_edit::revision(&profile).map_err(dto)? != etag {
+            return Err(dto(AppError::Conflict(
+                "Approved profile metadata changed".into(),
+            )));
+        }
+    }
+    if expected.is_some_and(|revision| profile.active_revision_id != Some(revision)) {
+        return Err(dto(AppError::Conflict("Profile revision changed".into())));
+    }
     let active = storage.state().map_err(dto)?.active_profile_id == Some(profile_id);
+    if expected.is_some() && active {
+        // Deliberate first-version restriction: delete the currently active
+        // configuration only through the trusted app's normal UI.
+        return Err(dto(AppError::Conflict(
+            "Active profile deletion requires app UI".into(),
+        )));
+    }
     if active {
         // Same cleanup as an explicit Stop; only restore the proxy state owned by
         // Serylane. Codex route settings and unrelated local YAML are untouched.
@@ -762,8 +794,8 @@ async fn finish_runtime_start(
                     }
                     Ok(())
                 }
-                None => platform::proxy_transaction(app, || {
-                    platform::enable_system_proxy(app, settings.mixed_port)?;
+                None => platform::proxy_transaction(app, |mutation_started| {
+                    platform::enable_system_proxy(app, settings.mixed_port, mutation_started)?;
                     platform::verify_system_proxy_for_app(app, settings.mixed_port)
                 }),
             });
@@ -1120,14 +1152,16 @@ async fn stop_runtime_by_user(app: &AppHandle) -> Result<RuntimeStatus, AppError
     let _configuration = session_resume::acquire_manual_configuration(app)
         .await
         .map_err(dto)?;
-    stop_runtime_with_permit(app, false, true).map_err(dto)
+    stop_runtime_with_permit(app, false, true)
+        .map(|(status, _)| status)
+        .map_err(dto)
 }
 
 fn stop_runtime_with_permit(
     app: &AppHandle,
     deleting_profile: bool,
     notify_stop: bool,
-) -> Result<RuntimeStatus, AppError> {
+) -> Result<(RuntimeStatus, Option<bool>), AppError> {
     let storage = AppStorage::from_app(app)?;
     // Persist the accepted Stop intent before cleanup. Even an interrupted
     // cleanup or failed proxy restoration must not turn it into an auto-start.
@@ -1153,8 +1187,7 @@ fn stop_runtime_with_permit(
             let status = state.stop(Some(app));
             storage.mark_clean_shutdown(proxy_result.is_ok() && status.is_ok())?;
             let status = status?;
-            proxy_result?;
-            Ok(status)
+            Ok((status, proxy_result?))
         });
     // Native tray Stop has no frontend command completion to refresh from.
     // Publish the transaction outcome, never a potentially stale OS snapshot.
@@ -1252,14 +1285,16 @@ async fn set_network_mode(
     let _configuration = session_resume::acquire_manual_configuration(&app)
         .await
         .map_err(dto)?;
-    set_network_mode_with_permit(&app, &state, mode).await
+    set_network_mode_with_permit(&app, &state, mode)
+        .await
+        .map(|(settings, _)| settings)
 }
 
 async fn set_network_mode_with_permit(
     app: &AppHandle,
     state: &MihomoRuntime,
     mode: NetworkMode,
-) -> Result<PublicAppSettings, AppErrorDto> {
+) -> Result<(PublicAppSettings, Option<bool>), AppErrorDto> {
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let current = storage.settings().map_err(dto)?;
     if let Some(_run) = state.running_identity() {
@@ -1284,26 +1319,27 @@ async fn set_network_mode_with_permit(
         let result = app
             .state::<session_resume::SessionResumeManager>()
             .while_open(|| {
-                platform::proxy_transaction(app, || {
-                    if mode == NetworkMode::SystemProxy {
-                        platform::enable_system_proxy(app, current.mixed_port)?;
+                platform::proxy_transaction(app, |mutation_started| {
+                    let restored = if mode == NetworkMode::SystemProxy {
+                        platform::enable_system_proxy(app, current.mixed_port, mutation_started)?;
                         platform::verify_system_proxy(current.mixed_port)?;
+                        None
                     } else {
-                        platform::restore_system_proxy(app)?;
-                    }
+                        platform::restore_system_proxy_tracked(app, mutation_started)?
+                    };
                     let mut next = current.clone();
                     next.network_mode = mode;
                     storage.save_settings(&next)?;
-                    Ok(next)
+                    Ok((next, restored))
                 })
             });
         return match result {
-            Ok(settings) => {
+            Ok((settings, restored)) => {
                 #[cfg(target_os = "macos")]
                 session_resume::watch_confirmed_run(app, _run.1, &settings);
                 feedback.advance(app, operation, ConnectionPhase::Enabled);
                 feedback.probe(app, operation, settings.clone());
-                Ok(PublicAppSettings::from(&settings))
+                Ok((PublicAppSettings::from(&settings), restored))
             }
             Err(error) => {
                 let error = dto(error);
@@ -1322,14 +1358,16 @@ async fn set_network_mode_with_permit(
             return Err(dto(AppError::Platform(helper.message)));
         }
     }
-    if mode != NetworkMode::SystemProxy {
-        platform::restore_system_proxy(app).map_err(dto)?;
-    }
+    let restored = if mode != NetworkMode::SystemProxy {
+        platform::restore_system_proxy(app).map_err(dto)?
+    } else {
+        None
+    };
     let storage = AppStorage::from_app(app).map_err(dto)?;
     let mut settings = storage.settings().map_err(dto)?;
     settings.network_mode = mode;
     storage.save_settings(&settings).map_err(dto)?;
-    Ok(PublicAppSettings::from(&settings))
+    Ok((PublicAppSettings::from(&settings), restored))
 }
 
 #[tauri::command]
@@ -1339,10 +1377,31 @@ async fn set_profile_routing_mode(
     profile_id: Uuid,
     mode: RoutingMode,
 ) -> Result<ProfileDetails, AppErrorDto> {
+    set_profile_routing_mode_guarded(app, state, profile_id, mode, None, None).await
+}
+async fn set_profile_routing_mode_guarded(
+    app: AppHandle,
+    state: State<'_, MihomoRuntime>,
+    profile_id: Uuid,
+    mode: RoutingMode,
+    expected: Option<Uuid>,
+    expected_metadata: Option<&str>,
+) -> Result<ProfileDetails, AppErrorDto> {
     let _configuration = user_rules::acquire_configuration(&app).map_err(dto)?;
     let storage = AppStorage::from_app(&app).map_err(dto)?;
     manual_outbound::require_manual_mode(&storage.settings().map_err(dto)?).map_err(dto)?;
-    let old_mode = storage.load_profile(profile_id).map_err(dto)?.routing_mode;
+    let profile = storage.load_profile(profile_id).map_err(dto)?;
+    if let Some(etag) = expected_metadata {
+        if subscription_edit::revision(&profile).map_err(dto)? != etag {
+            return Err(dto(AppError::Conflict(
+                "Approved profile metadata changed".into(),
+            )));
+        }
+    }
+    if expected.is_some_and(|revision| profile.active_revision_id != Some(revision)) {
+        return Err(dto(AppError::Conflict("Profile revision changed".into())));
+    }
+    let old_mode = profile.routing_mode;
     if storage.state().map_err(dto)?.active_profile_id == Some(profile_id) {
         node_test::invalidate(&app);
     }
@@ -1881,8 +1940,12 @@ pub fn run() {
         .manage(OpenAiPolicyTaskManager::default())
         .manage(GlobalTrafficMonitor::default())
         .manage(user_rules::ConfigurationMutationGuard::default())
+        .manage(mcp_owner::Owner::default())
         .setup(|app| {
+            let owner = storage::StorageOwner::acquire(&app.path().app_data_dir()?)?;
+            app.manage(owner);
             let storage = AppStorage::from_app(app.handle()).map_err(|error| error.to_string())?;
+            mcp_owner::start(app.handle().clone(), &storage);
             storage
                 .recover_profile_deletion()
                 .map_err(|error| error.to_string())?;
@@ -2080,6 +2143,11 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            mcp_owner::mcp_ui_state,
+            mcp_owner::mcp_ui_enable,
+            mcp_owner::mcp_ui_pair,
+            mcp_owner::mcp_ui_approve,
+            mcp_owner::mcp_ui_register_subscription,
             app_info,
             connection_feedback::connection_feedback,
             connection_feedback::recheck_connection,

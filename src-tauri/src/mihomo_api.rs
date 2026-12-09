@@ -353,6 +353,20 @@ impl MihomoApiClient {
             .await
     }
 
+    pub(crate) async fn mcp_latency_probe(
+        &self,
+        proxy: &str,
+        timeout_ms: u64,
+    ) -> (crate::node_test::NodeState, Option<u64>) {
+        self.measured_probe(
+            proxy,
+            "https://www.gstatic.com/generate_204",
+            "204",
+            timeout_ms.clamp(1000, 8000),
+        )
+        .await
+    }
+
     pub async fn ai_health_probe(&self, proxy: &str) -> (crate::node_test::NodeState, Option<u64>) {
         self.measured_probe(proxy, "https://api.openai.com/v1/models", "401", 8000)
             .await

@@ -264,6 +264,7 @@ pub struct SubscriptionFetcher {
     client: reqwest::Client,
     total_timeout: std::time::Duration,
     body_idle_timeout: std::time::Duration,
+    mcp_restricted: bool,
 }
 
 impl SubscriptionFetcher {
@@ -415,7 +416,20 @@ impl SubscriptionFetcher {
             ),
             DownloadPath::FollowCore => (None, "direct"),
         };
-        let mut fetcher = Self::with_running_proxy(port)?;
+        let restricted = task.as_ref().is_some_and(|t| t.mcp_policy().is_some());
+        // An existing proxy may resolve the provider on a remote network;
+        // the owner cannot prove its destination is public. Never silently
+        // change requested download path. UI can perform this explicitly.
+        if restricted && port.is_some() {
+            return Err(AppError::Conflict(
+                "MCP subscription proxy transport is unavailable".into(),
+            ));
+        }
+        let mut fetcher = if restricted {
+            Self::with_public_https()?
+        } else {
+            Self::with_running_proxy(port)?
+        };
         if let Some(task) = &task {
             task.path(label);
             task.check()?;
@@ -463,6 +477,29 @@ impl SubscriptionFetcher {
             task: None,
             total_timeout: TOTAL_FETCH_TIMEOUT,
             body_idle_timeout: BODY_IDLE_TIMEOUT,
+            mcp_restricted: false,
+        })
+    }
+
+    fn with_public_https() -> AppResult<Self> {
+        // Validate the addresses actually returned to reqwest, not a separate
+        // lookup susceptible to rebinding. Redirects and environment proxy are
+        // disabled. Literal IP URLs are checked by validate_public_url below.
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .referer(false)
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(std::sync::Arc::new(PublicDns))
+            .build()
+            .map_err(subscription_transport_error)?;
+        Ok(Self {
+            client,
+            task: None,
+            total_timeout: TOTAL_FETCH_TIMEOUT,
+            body_idle_timeout: BODY_IDLE_TIMEOUT,
+            mcp_restricted: true,
         })
     }
 
@@ -501,7 +538,11 @@ impl SubscriptionFetcher {
         etag: Option<&str>,
         last_modified: Option<&str>,
     ) -> AppResult<FetchedSubscription> {
-        let parsed = validate_subscription_url(url)?;
+        let parsed = if self.mcp_restricted {
+            validate_public_url(url)?
+        } else {
+            validate_subscription_url(url)?
+        };
         if is_loopback_host(&parsed) {
             if let Some(task) = &self.task {
                 task.path("direct");
@@ -759,8 +800,111 @@ fn is_loopback_host(url: &Url) -> bool {
     matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
 }
 
+// Conservative public-unicast allowlist for the restricted direct transport.
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(a == 0
+                || a == 10
+                || a == 127
+                || a >= 224
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 169 && b == 254)
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && (b == 168 || b == 0 || (b == 88 && c == 99)))
+                || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
+                || (a == 203 && b == 0 && c == 113))
+        }
+        std::net::IpAddr::V6(ip) => {
+            let blocks = ip.segments();
+            // Excludes mapped address, NAT64, unique/local/link-local, device,
+            // multicast, documentation/tunneling and reserved networks.
+            (blocks[0] & 0xe000) == 0x2000
+                && blocks[0] != 0x2002
+                && !(blocks[0] == 0x2001 && (blocks[1] <= 0x01ff || blocks[1] == 0x0db8))
+                && blocks[0] != 0x3fff
+        }
+    }
+}
+pub(crate) fn validate_public_url(url: &str) -> AppResult<Url> {
+    let parsed = validate_subscription_url(url)?;
+    let host_ok = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => public_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => public_ip(ip.into()),
+        Some(url::Host::Domain(name)) => {
+            name.contains('.')
+                && !name.ends_with(".local")
+                && !name.ends_with(".localhost")
+                && !name.ends_with(".internal")
+        }
+        None => false,
+    };
+    if parsed.scheme() != "https"
+        || !host_ok
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port_or_known_default() != Some(443)
+    {
+        return Err(AppError::InvalidInput(
+            "MCP subscriptions require a public HTTPS provider (port 443).".into(),
+        ));
+    }
+    Ok(parsed)
+}
+#[derive(Debug)]
+struct PublicDns;
+impl reqwest::dns::Resolve for PublicDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses: Vec<_> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if addresses.is_empty() || addresses.iter().any(|addr| !public_ip(addr.ip())) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Non-public provider address",
+                )
+                .into());
+            }
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_subscription_transport_rejects_non_public_https_and_private_dns_addresses() {
+        use super::{public_ip, validate_public_url};
+        for url in [
+            "http://example.com/sub",
+            "https://127.0.0.1/sub",
+            "https://10.1.2.3/sub",
+            "https://[::1]/sub",
+            "https://169.254.169.254/latest",
+            "https://user:fixture@example.com",
+            "https://example.com:8443/sub",
+            "https://provider.local/sub",
+        ] {
+            assert!(validate_public_url(url).is_err(), "{url}");
+        }
+        assert!(validate_public_url("https://example.com/sub?token=fake").is_ok());
+        for ip in [
+            "0.0.0.0",
+            "100.64.0.1",
+            "192.168.1.1",
+            "172.16.0.1",
+            "198.18.0.1",
+            "203.0.113.1",
+            "fc00::1",
+            "::ffff:127.0.0.1",
+            "2001:db8::1",
+        ] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(public_ip("8.8.8.8".parse().unwrap()));
+        assert!(public_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
     use super::{
         parse_subscription_usage, response_usage, retry_delay, safe_subscription_error,
         validate_content, validate_subscription_url, SubscriptionFetcher,
