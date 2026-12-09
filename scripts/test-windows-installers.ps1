@@ -86,15 +86,33 @@ public static class InstallerWindows {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, uint message, IntPtr wparam, StringBuilder text);
     [DllImport("kernel32.dll", ExactSpelling=true)] static extern bool GetUserPreferredUILanguages(uint flags, out uint count, IntPtr buffer, ref uint size);
-    public sealed class Window { public string Title; public bool Visible; public IntPtr Handle; }
+    public sealed class Window { public string Title; public bool Visible; public IntPtr Handle; public string Class; public uint Owner; }
+    public static Window[] AllWindows() { return ForProcess(-1); }
+    public static string[] VisibleControls(IntPtr window) {
+        var found = new List<string>();
+        EnumChildWindows(window, (handle, unused) => {
+            if (IsWindowVisible(handle)) {
+                var name = new StringBuilder(128);
+                GetClassName(handle, name, name.Capacity);
+                var text = new StringBuilder(256);
+                GetWindowText(handle, text, text.Capacity);
+                found.Add(name.ToString() + " text=" + text.ToString() + " enabled=" + IsWindowEnabled(handle)
+                    + (name.ToString() == "ComboBox" ? " count=" + SendMessage(handle, 0x146, IntPtr.Zero, IntPtr.Zero).ToInt32() : ""));
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
     public static Window[] ForProcess(int process) {
         var found = new List<Window>();
         EnumWindows((handle, parameter) => {
             uint owner; GetWindowThreadProcessId(handle, out owner);
-            if (owner == process) {
+            if (process == -1 || owner == process) {
                 var title = new StringBuilder(512);
                 GetWindowText(handle, title, title.Capacity);
-                found.Add(new Window { Title=title.ToString(), Visible=IsWindowVisible(handle), Handle=handle });
+                var name = new StringBuilder(128);
+                GetClassName(handle, name, name.Capacity);
+                found.Add(new Window { Title=title.ToString(), Visible=IsWindowVisible(handle), Handle=handle, Class=name.ToString(), Owner=owner });
             }
             return true;
         }, IntPtr.Zero);
@@ -212,6 +230,27 @@ function Read-InitialLanguage([string]$executable, [string]$preference, [bool]$p
         if (!$process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
     }
 }
+function Write-InstallerProbeState([string]$directory) {
+    Write-Host "PROBE state: UserInteractive=$([Environment]::UserInteractive); SESSIONNAME=$env:SESSIONNAME; PowerShellSession=$((Get-Process -Id $PID).SessionId); destination=$directory"
+    Write-Host "PROBE matching processes: $(@(Get-Process | Where-Object { $_.ProcessName -match 'Serylane|RouteDeck|setup' } | Select-Object Id,ProcessName,SessionId,Path,MainWindowTitle) | ConvertTo-Json -Depth 4 -Compress)"
+    $registry = @('HKCU:\Software\cmmuu','HKCU:\Software\WOW6432Node\cmmuu','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RouteDeck','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RouteDeck')
+    foreach ($path in $registry) {
+        if (Test-Path -LiteralPath $path) {
+            foreach ($key in @(Get-Item -LiteralPath $path) + @(Get-ChildItem -LiteralPath $path -Recurse)) {
+                $values = [ordered]@{}
+                foreach ($name in $key.GetValueNames()) { $values[$name] = $key.GetValue($name) }
+                Write-Host "PROBE registry $($key.Name): $($values | ConvertTo-Json -Depth 3 -Compress)"
+            }
+        } else { Write-Host "PROBE absent registry $path" }
+    }
+    foreach ($root in @($testRoot,$dataRoot,$directory)) {
+        if (Test-Path -LiteralPath $root) {
+            Write-Host "PROBE files $root : $(@(Get-ChildItem -LiteralPath $root -Recurse -Force | Select-Object FullName,Length) | ConvertTo-Json -Compress)"
+        } else { Write-Host "PROBE absent path $root" }
+    }
+    $handoff = Join-Path $dataRoot 'install-language'
+    if (Test-Path -LiteralPath $handoff) { Write-Host "PROBE install-language=$((Get-Content -LiteralPath $handoff -Raw))" }
+}
 function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$cancel) {
     $handoff = Join-Path $dataRoot 'install-language'
     $settings = Join-Path $dataRoot 'settings.json'
@@ -227,6 +266,16 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
         if ($id -eq 'pt') { $id = 'pt-BR' }
         if ($id -in $choices) { $default = $id; break }
     }
+    $trace = [System.Collections.Generic.List[string]]::new()
+    $previous = ''
+    $eventSource = 'InstallerProbe-' + [guid]::NewGuid().ToString('N')
+    $eventRegistered = $false
+    try {
+        $null = Register-CimIndicationEvent -Query 'SELECT * FROM Win32_ProcessStartTrace' -SourceIdentifier $eventSource
+        $eventRegistered = $true
+    } catch { $trace.Add("Process start trace subscription unavailable: $_") }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $before = @(Get-Process | Where-Object { $_.ProcessName -match 'Serylane|RouteDeck|setup' } | Select-Object Id,ProcessName,SessionId,Path,MainWindowTitle)
     $process = Start-Process -FilePath $file -ArgumentList "/D=$directory" -PassThru
     $seen = $false
     $finished = $false
@@ -235,6 +284,8 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
         while (!$process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
             foreach ($window in [InstallerWindows]::ForProcess($process.Id)) {
                 if (!$window.Visible) { continue }
+                $snapshot = "pid=$($window.Owner) title=$($window.Title) class=$($window.Class); children=$([InstallerWindows]::VisibleControls($window.Handle) -join '; ')"
+                if ($snapshot -ne $previous) { $trace.Add("$($timer.ElapsedMilliseconds)ms $snapshot"); $previous = $snapshot }
                 $list = [InstallerWindows]::LanguageList($window.Handle)
                 if ($list -ne [IntPtr]::Zero -and !$seen) {
                     for ($index = 0; $index -lt $choices.Count; $index++) {
@@ -264,6 +315,21 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
         }
         if (!$process.HasExited -or !$seen) {
             $exit = if ($process.HasExited) { $process.ExitCode } else { 'running' }
+            Write-Host "PROBE installer=$file; pid=$($process.Id); elapsedMs=$($timer.ElapsedMilliseconds); exit=$exit; cancel=$cancel; fileSHA256=$((Get-FileHash -LiteralPath $file).Hash)"
+            Write-Host "PROBE before matching processes: $($before | ConvertTo-Json -Depth 4 -Compress)"
+            foreach ($line in $trace) { Write-Host "PROBE timeline: $line" }
+            try {
+                $events = @(Get-Event -SourceIdentifier $eventSource -ErrorAction SilentlyContinue | ForEach-Object { $_.SourceEventArgs.NewEvent })
+                $treeIds = @($process.Id)
+                do {
+                    $oldCount = $treeIds.Count
+                    $treeIds = @($treeIds + @($events | Where-Object { $_.ParentProcessID -in $treeIds } | ForEach-Object { $_.ProcessID }) | Sort-Object -Unique)
+                } until ($oldCount -eq $treeIds.Count)
+                Write-Host "PROBE process starts (tree or same name): $(@($events | Where-Object { $_.ProcessID -in $treeIds -or $_.ProcessName -match 'Serylane|RouteDeck|setup' } | Select-Object ProcessID,ParentProcessID,ProcessName,SessionID) | ConvertTo-Json -Compress)"
+                Write-Host "PROBE live related processes: $(@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -in $treeIds -or $_.ParentProcessId -in $treeIds -or $_.Name -match 'Serylane|RouteDeck|setup' } | Select-Object ProcessId,ParentProcessId,Name,SessionId,ExecutablePath) | ConvertTo-Json -Compress)"
+                Write-Host "PROBE desktop windows: $(@([InstallerWindows]::AllWindows() | Where-Object { $_.Visible -or $_.Owner -in $treeIds } | Select-Object Owner,Title,Class,Visible) | ConvertTo-Json -Compress)"
+                Write-InstallerProbeState $directory
+            } catch { Write-Host "PROBE diagnostic error: $_" }
             throw "The interactive installer did not reach the language page and exit. Exit=$exit; languagePageSeen=$seen; cancel=$cancel."
         }
         if ($cancel) {
@@ -282,6 +348,10 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
         Write-Host "PASS: $Architecture NSIS native language options, default and cancellation=$cancel."
     } finally {
         if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+        if ($eventRegistered) {
+            Unregister-Event -SourceIdentifier $eventSource -ErrorAction SilentlyContinue
+            Get-Event -SourceIdentifier $eventSource -ErrorAction SilentlyContinue | Remove-Event -ErrorAction SilentlyContinue
+        }
     }
 }
 function Write-Fixture([bool]$login, [bool]$legacySettings) {
@@ -429,7 +499,46 @@ foreach ($kind in @('nsis','msi')) {
     $current = Join-Path $repo "src-tauri/target/release/bundle/$kind/Serylane_${version}_$suffix"
     if (!(Test-Path -LiteralPath $current)) { throw 'Expected signed build installer is missing.' }
     if ($kind -eq 'nsis') {
-        Test-InteractiveLanguage $current (Join-Path $testRoot 'language-cancel') $true
+        try { Test-InteractiveLanguage $current (Join-Path $testRoot 'language-cancel') $true }
+        catch {
+            $originalFailure = $_
+            Write-Host "PROBE first language test failed, starting controlled comparisons: $originalFailure"
+            try {
+                # If the failed test installed despite cancellation intent, remove only its owned fixture.
+                $failedDir = Join-Path $testRoot 'language-cancel'
+                if (Test-Path -LiteralPath (Join-Path $failedDir 'uninstall.exe')) {
+                    Uninstall-Package $current $failedDir
+                }
+                if (Test-Path -LiteralPath $dataRoot) {
+                    throw 'First test created application data; refusing to reuse a contaminated profile for controls.'
+                }
+                Reset-FixtureInstallLocations
+                $testRoot = Join-Path $env:RUNNER_TEMP ('serylane-probe-' + [guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory -Path $testRoot | Out-Null
+                if ($testRoot -match '\s') { throw 'Runner temp path already contains spaces; cannot make no-space control.' }
+                $directory = Join-Path $testRoot 'interactive'
+                try { Test-InteractiveLanguage $current $directory $true }
+                catch { Write-Host "PROBE no-space interactive failed: $_" }
+                if (Test-Path -LiteralPath (Join-Path $directory 'uninstall.exe')) { Uninstall-Package $current $directory }
+                if (Test-Path -LiteralPath $dataRoot) { throw 'No-space control created app data; subsequent fresh controls would be contaminated.' }
+                Reset-FixtureInstallLocations
+                foreach ($mode in @('/S','/P')) {
+                    $directory = Join-Path $testRoot ("mode-" + $mode.Substring(1))
+                    try {
+                        $watch = [Diagnostics.Stopwatch]::StartNew()
+                        $probe = Start-Process -FilePath $current -ArgumentList "$mode /D=$directory" -WindowStyle Hidden -PassThru
+                        $exited = $probe.WaitForExit(180000)
+                        $probeExit = if ($exited) { $probe.ExitCode } else { 'running' }
+                        Write-Host "PROBE mode=$mode; pid=$($probe.Id); elapsedMs=$($watch.ElapsedMilliseconds); exit=$probeExit; binaryPresent=$(Test-Path -LiteralPath (Join-Path $directory 'serylane.exe'))"
+                        if (!$exited) { Stop-Process -Id $probe.Id -Force; throw 'Comparison installer timed out.' }
+                        Write-InstallerProbeState $directory
+                        if (Test-Path -LiteralPath (Join-Path $directory 'uninstall.exe')) { Uninstall-Package $current $directory }
+                        Reset-FixtureInstallLocations
+                    } catch { Write-Host "PROBE mode=$mode comparison failed: $_" }
+                }
+            } catch { Write-Host "PROBE comparison unavailable: $_" }
+            throw $originalFailure
+        }
         Test-InteractiveLanguage $current (Join-Path $testRoot 'language-interactive') $false
         Reset-FixtureInstallLocations
         $directory = Join-Path $testRoot 'language-passive'

@@ -1,0 +1,68 @@
+name: Windows ARM64 installer probe (unpublished)
+
+on:
+  workflow_dispatch:
+  # A new workflow is not dispatchable until it is present on the default
+  # branch. This exact temporary branch also supports push-triggered probes.
+  push:
+    branches: [codex/serylane-winarm-probe-20261209]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: release-windows-arm64
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm run test:branding
+      - run: npm run test:licenses
+      - run: npm run test:theme
+      - run: npm run test:ui
+      - run: npm run test:update
+      - run: npm run test:rules
+      - run: npm run test:programs
+      - run: npm run test:routing
+      - run: npm run test:subscriptions
+      - run: npm run core:prepare
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+        env:
+          SERYLANE_NATIVE_TRAY_SNAPSHOT_DIR: ${{ runner.temp }}/native-tray
+      - name: Verify version-independent Windows application binding
+        shell: pwsh
+        run: ./scripts/test-windows-app-binding.ps1
+      - name: Build signed Windows installers and updater artifacts
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo 'Missing TAURI_SIGNING_PRIVATE_KEY; refusing an unsigned release probe.'
+            exit 1
+          fi
+          npm run tauri build
+      - name: Verify Windows installers on disposable runner
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./scripts/test-windows-installers.ps1 -Architecture 'arm64'
