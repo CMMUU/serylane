@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Test publishing and Gitee synchronization
+      - name: Test release automation scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Test immutable release-tag creation
         run: node --test scripts/test-create-release-tag.mjs
