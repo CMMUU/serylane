@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Normalize release DISPLAY metadata only. Never rename/replace/delete a binary or tag."""
 import argparse
-import os
 import re
 from urllib.parse import quote
 
 REPO = "/repos/CMMUU/serylane"
-GITEE = "/repos/cmmuu/serylane"
 BRAND = r"(?:Serylane|RouteDeck|mihomo-codex)"
 NOTICE = "发布页统一使用 Serylane 展示名称。历史安装包内部名称、真实文件名、校验值及签名保持原样；本次展示调整不代表重新打包或新增功能。"
 
@@ -39,7 +37,6 @@ def asset_label(name):
 def display_body(body):
     # Canonical repository links change; version paths and filenames do not.
     body = re.sub(r"https://github\.com/CMMUU/(?:mihomo-codex|routedeck)(?=/)", "https://github.com/CMMUU/serylane", body, flags=re.I)
-    body = re.sub(r"https://gitee\.com/cmmuu/(?:mihomo-codex|routedeck)(?=/)", "https://gitee.com/cmmuu/serylane", body, flags=re.I)
     lines = []
     fence = None
     for line in body.splitlines():
@@ -84,13 +81,10 @@ def immutable_asset(asset):
     return tuple(asset.get(k) for k in ("id", "name", "size", "digest", "state", "browser_download_url", "created_at"))
 
 
-def normalize(gh, ge=None, apply=False):
+def normalize(gh, apply=False):
     if gh.request(REPO)["id"] != 1355770287:
         raise ValueError("Unexpected GitHub repository identity")
-    if ge and ge.request(GITEE)["id"] != 50078322:
-        raise ValueError("Unexpected Gitee repository identity")
     releases = gh.pages(REPO + "/releases")
-    targets = ge.pages(GITEE + "/releases") if ge else []
     for release in releases:
         tag = release.get("tag_name", "")
         if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
@@ -121,27 +115,6 @@ def normalize(gh, ge=None, apply=False):
                     confirmed = gh.request(path)
                     if confirmed.get("label") != label or immutable_asset(confirmed) != immutable_asset(asset):
                         raise ValueError("Asset display update not verified")
-        # Gitee has no equivalent independent attachment display label. Update
-        # existing release headings/body only, including retired historical rows.
-        matching = [row for row in targets if row.get("tag_name") == tag]
-        if len(matching) > 1:
-            raise ValueError("Duplicate Gitee release tag")
-        if matching and any((matching[0].get(k) or '').replace('\r\n', '\n') != v for k, v in metadata.items()):
-            print(f"{'Apply' if apply else 'Preview'} Gitee display: {tag}", flush=True)
-            if apply:
-                path = f"{GITEE}/releases/{int(matching[0]['id'])}"
-                fresh = ge.request(path)
-                protected = ('tag_name', 'target_commitish', 'prerelease', 'created_at')
-                if any(fresh.get(k) != matching[0].get(k) for k in ('name', 'body', *protected)):
-                    raise ValueError('Gitee release changed since inspection')
-                # Gitee requires tag_name even for display-only PATCH. Echo the
-                # verified existing tag and prerelease state; never retarget it.
-                ge.request(path, "PATCH", {**metadata, 'tag_name': fresh['tag_name'],
-                                           'prerelease': str(bool(fresh.get('prerelease'))).lower()})
-                confirmed = ge.request(path)
-                if (any((confirmed.get(k) or '').replace('\r\n', '\n') != v for k, v in metadata.items())
-                        or any(confirmed.get(k) != fresh.get(k) for k in protected)):
-                    raise ValueError("Gitee display update not confirmed")
         if apply:
             after = gh.pages(endpoint + '/assets')
             if sorted(map(immutable_asset, after)) != sorted(map(immutable_asset, assets)):
@@ -151,10 +124,8 @@ def normalize(gh, ge=None, apply=False):
 
 def main():
     from publish_github_release import GitHub
-    from sync_gitee import Api
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
-    parser.add_argument('--gitee', action='store_true')
     args = parser.parse_args()
     class DisplayGitHub(GitHub):
         def request(self, path, method='GET', data=None):
@@ -166,8 +137,7 @@ def main():
                     raise ValueError('No binary, tag or publication mutations allowed')
             return self.api(path, method, data)
     gh = DisplayGitHub()
-    ge = Api('gitee', os.environ['GITEE_TOKEN']) if args.gitee else None
-    normalize(gh, ge, args.apply)
+    normalize(gh, args.apply)
 
 
 if __name__ == '__main__':

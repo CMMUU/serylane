@@ -112,7 +112,8 @@ assert.deepEqual([...updateEndpoints].map(match => match[1]), [
 ]);
 assert.ok(read("scripts/sync_gitee.py").includes('SOURCE_REPOS = {"serylane": "serylane"}'));
 assert.ok(read("scripts/updater_release.py").includes('("latest-serylane.json", "https://github.com/CMMUU/serylane")'));
-assert.ok(read("scripts/updater_release.py").includes('("latest-serylane-gitee.json", "https://gitee.com/cmmuu/serylane")'));
+assert.ok(!read("scripts/updater_release.py").includes("gitee.com"),
+  "Gitee update manifests are no longer generated");
 for (const path of [".github/workflows/release.yml"]) {
   assert.ok(read(path).includes("github.repository == 'CMMUU/serylane'"));
   assert.ok(!read(path).includes("github.repository == 'CMMUU/routedeck'"));

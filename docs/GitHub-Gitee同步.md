@@ -73,6 +73,8 @@ Gitee 官方配额同时统计普通仓库附件与 Release 附件。同步器�
 
 Gitee Release API 没有与 GitHub 草稿等价的上传阶段，因此新版本的元数据创建后、全部附件回验前，页面可能短暂显示部分附件。更新清单最后上传，以同步工作流成功为该版本复制完整的依据。失败不会删除 GitHub 版本；已经过保留策略清理的 Gitee 历史包不会自动回滚。
 
+发版工具自 2026-12-09 起不再生成 `latest-gitee.json` 与 `latest-serylane-gitee.json`，`UPDATER_MANIFESTS` 只包含 `latest.json`、`latest-serylane.json` 和 `latest-serylane-hk.json`。`sync_gitee.py` 的“清单最后上传”屏障因此只对历史 Release 中仍然存在的旧清单生效；未启用同步时该行为不产生任何实际写入。历史 Release 的旧清单文件保持原样，不删除、不重写。
+
 ## 本地运行
 
 环境需要 Python 3.10+、Git 与 curl（GitHub 托管运行器已预装；测试使用 Python 3.12）。通过安全的进程环境注入 `GITHUB_TOKEN`、`GITEE_TOKEN`，不要在命令行中填写令牌。
