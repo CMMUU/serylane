@@ -2,7 +2,7 @@
 set -euo pipefail
 directory=${1:?Usage: prepare-macos-helpers.sh compiled-binary-directory}
 test "$(uname -s)" = Darwin || { echo 'macOS build preparation requires Darwin.' >&2; exit 1; }
-helpers=(mihomo-tun-helper serylane-login-helper)
+helpers=(mihomo-tun-helper serylane-login-helper serylane-mcp)
 for name in "${helpers[@]}"; do
   binary="$directory/$name"
   test -f "$binary" && test -x "$binary" && test ! -L "$binary" || {

@@ -154,7 +154,7 @@ class AppleReleaseEnvironmentTests(unittest.TestCase):
             self.assertEqual(result.returncode, 7)
             self.assertEqual((cwd / "trace").read_text(), "build\nprepare\nbuild\nlayout\nfailed-build\n")
 
-    def test_helper_preparation_validates_both_inputs_before_signing(self):
+    def test_helper_preparation_validates_all_inputs_before_signing(self):
         script = Path(__file__).with_name("prepare-macos-helpers.sh").resolve()
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
@@ -190,10 +190,18 @@ class AppleReleaseEnvironmentTests(unittest.TestCase):
             second.chmod(0o755)
             result = subprocess.run(["bash", str(script), str(binaries)], env=env,
                                     text=True, capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((cwd / "trace").exists())
+            bridge = binaries / "serylane-mcp"
+            bridge.write_text("fixture")
+            bridge.chmod(0o755)
+            result = subprocess.run(["bash", str(script), str(binaries)], env=env,
+                                    text=True, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((cwd / "trace").read_text().splitlines(), [
                 f"--force --sign - --timestamp=none {first}", f"--verify --strict {first}",
                 f"--force --sign - --timestamp=none {second}", f"--verify --strict {second}",
+                f"--force --sign - --timestamp=none {bridge}", f"--verify --strict {bridge}",
             ])
 
 

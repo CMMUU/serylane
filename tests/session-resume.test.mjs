@@ -179,12 +179,12 @@ test("native login bundle uses a short-lived exact-app launcher and retains auto
 
 test("all native binaries have explicit Cargo paths to avoid Tauri 2.11.4 discovery deduplication", () => {
   const manifest = read("src-tauri/Cargo.toml");
-  for (const [name, path] of [["serylane", "src/main.rs"], ["mihomo-tun-helper", "src/bin/mihomo-tun-helper.rs"], ["serylane-login-helper", "src/bin/serylane-login-helper.rs"]]) {
+  for (const [name, path] of [["serylane", "src/main.rs"], ["mihomo-tun-helper", "src/bin/mihomo-tun-helper.rs"], ["serylane-login-helper", "src/bin/serylane-login-helper.rs"], ["serylane-mcp", "src/bin/serylane-mcp.rs"]]) {
     const blocks = manifest.split("[[bin]]").slice(1);
     assert.ok(blocks.some(block => block.includes(`name = "${name}"`) && block.includes(`path = "${path}"`)), `${name} must retain an explicit source path`);
   }
   const verifier = read("scripts/verify-macos-layout.sh");
-  assert.match(verifier, /serylane mihomo-tun-helper serylane-login-helper mihomo/);
+  assert.match(verifier, /serylane mihomo-tun-helper serylane-login-helper mihomo serylane-mcp/);
   assert.match(verifier, /BundleProgram Contents\/MacOS\/mihomo-tun-helper/);
   assert.match(verifier, /codesign --verify --deep --strict/);
 });

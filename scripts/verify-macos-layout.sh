@@ -11,7 +11,7 @@ assert_value() {
     exit 1
   fi
 }
-for name in serylane mihomo-tun-helper serylane-login-helper mihomo; do
+for name in serylane mihomo-tun-helper serylane-login-helper mihomo serylane-mcp; do
   executable="$bundle/Contents/MacOS/$name"
   test -f "$executable" && test -x "$executable" && test ! -L "$executable" || {
     echo "Missing regular executable: $name" >&2; exit 1;

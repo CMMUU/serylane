@@ -6,7 +6,7 @@ set -euo pipefail
 bundle=${1:?Usage: verify-macos-identity.sh /path/to/Serylane.app}
 bash "$(dirname "$0")/verify-macos-layout.sh" "$bundle"
 requirement='=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
-for name in serylane mihomo-tun-helper serylane-login-helper mihomo; do
+for name in serylane mihomo-tun-helper serylane-login-helper mihomo serylane-mcp; do
   executable="$bundle/Contents/MacOS/$name"
   codesign --verify --strict -R "$requirement" "$executable"
   details=$(codesign -d --verbose=4 "$executable" 2>&1)

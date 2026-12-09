@@ -48,7 +48,7 @@ test "$NOTARIZED" = true
     def test_candidate_checks_every_executable_without_claiming_notarization(self):
         result, trace = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("serylane", "mihomo-tun-helper", "serylane-login-helper", "mihomo"):
+        for name in ("serylane", "mihomo-tun-helper", "serylane-login-helper", "mihomo", "serylane-mcp"):
             self.assertIn(f"Contents/MacOS/{name}\n", trace)
         self.assertIn("notarization and TUN runtime require separate acceptance", result.stdout)
         self.assertNotIn("xcrun", trace)
