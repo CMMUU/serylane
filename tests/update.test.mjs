@@ -220,6 +220,9 @@ test("release gates execute the shared product coordinator and a new-process pro
   assert.match(native, /run_install\(/);
   assert.match(native, /--serylane-update-probe/);
   assert.match(windows, /updater_native_windows_installer_child/);
+  assert.match(windows, /GetValue\('DisplayVersion', ''\) -eq \$version/);
+  assert.match(windows, /GetValue\('MainBinaryName', ''\) -eq 'serylane.exe'/);
+  assert.match(windows, /Upgrade left the old main executable behind/);
   assert.match(workflow, /test-native-updater.py/);
 });
 

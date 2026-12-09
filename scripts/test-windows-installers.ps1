@@ -262,7 +262,10 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
             }
             Start-Sleep -Milliseconds 400
         }
-        if (!$process.HasExited -or !$seen) { throw 'The interactive installer did not reach the language page and exit.' }
+        if (!$process.HasExited -or !$seen) {
+            $exit = if ($process.HasExited) { $process.ExitCode } else { 'running' }
+            throw "The interactive installer did not reach the language page and exit. Exit=$exit; languagePageSeen=$seen; cancel=$cancel."
+        }
         if ($cancel) {
             if ((Test-Path -LiteralPath $handoff) -or (Test-Path -LiteralPath $settings) -or (Test-Path -LiteralPath (Join-Path $directory 'serylane.exe'))) {
                 throw 'Cancel left an install language or application files.'
@@ -515,8 +518,22 @@ foreach ($kind in @('nsis','msi')) {
                         try { $installed = [string]([Diagnostics.FileVersionInfo]::GetVersionInfo($next).ProductVersion) -match ('^' + [regex]::Escape($version) + '(\.0)?$') }
                         catch [IO.FileNotFoundException] { } # Atomic installer replacement gap.
                     }
+                    if ($installed -and $kind -eq 'nsis') {
+                        # NSIS writes the main executable before extracting the other
+                        # binaries and removing the legacy name. Its current-version
+                        # uninstall record is committed afterwards; a PE version
+                        # alone is not evidence that the installation has finished.
+                        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\RouteDeck')
+                        if (!$key) { $installed = $false }
+                        else {
+                            try {
+                                $installed = ($key.GetValue('DisplayVersion', '') -eq $version) -and
+                                    ($key.GetValue('MainBinaryName', '') -eq 'serylane.exe')
+                            } finally { $key.Dispose() }
+                        }
+                    }
                 } while (!$installed -and [DateTime]::UtcNow -lt $until)
-                if (!$installed) { throw 'Installer launched but new executable was not installed.' }
+                if (!$installed) { throw 'Installer launched but the new executable and current uninstall record were not ready.' }
                 Start-Sleep -Seconds 3
                 $probeFile = Join-Path $testRoot "$kind-new-process.json"
                 $probe = Start-Process -FilePath $next -ArgumentList '--serylane-update-probe' -RedirectStandardOutput $probeFile -Wait -PassThru
