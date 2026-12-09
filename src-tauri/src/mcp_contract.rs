@@ -274,7 +274,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         tool(
             "serylane_proxy_switch",
-            "Switch explicitly to another network mode; may interrupt traffic.",
+            "Switch a running core explicitly to another network mode; may interrupt traffic. When stopped, save mode and approve Start separately.",
             Disruptive,
             vec![
                 ("mode", network_mode(), true),

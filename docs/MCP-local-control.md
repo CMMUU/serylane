@@ -78,6 +78,9 @@ MCP capabilities.
 - TUN must already be supported and authorized. No automatic installation,
   repair, elevation or OS approval dialog is initiated by MCP. The app's normal
   trusted permissions UI remains the place for permission changes.
+- A stopped core uses `serylane_network_mode_save` followed by a separately
+  approved `serylane_proxy_start`; `serylane_proxy_switch` requires a running
+  core and never implicitly starts a stopped one.
 - Import (and URL replacement) requires a one-use subscription reference
   registered in the visible app panel for a paired client. The URL is never
   supplied to the host/model. Restricted subscription downloads use HTTPS

@@ -648,6 +648,35 @@ fn plan(
     ))
 }
 
+fn external_transition(
+    request: Request,
+    phase: RuntimePhase,
+    transition: &Transition,
+    allow_interruption: bool,
+) -> Result<(), AppErrorDto> {
+    // The GUI's Switch represents a toggle that may start a stopped core.
+    // MCP separates a saved mode from the explicit Start intent.
+    if matches!(request, Request::Switch { .. }) && phase != RuntimePhase::Running {
+        return Err(dto(AppError::Conflict(
+            "Save the network mode while stopped; starting requires a separate approval.".into(),
+        )));
+    }
+    if !allow_interruption
+        && matches!(
+            transition,
+            Transition::Cold {
+                stop_first: true,
+                ..
+            }
+        )
+    {
+        return Err(dto(AppError::Conflict(
+            "A core interruption requires explicit approval.".into(),
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
     PreflightTun,
@@ -832,7 +861,6 @@ async fn perform_network(
                 return Err(dto(AppError::Conflict("Stale MCP start scope".into())));
             }
         }
-        app.state::<SessionResumeManager>().cancel_pending(app);
     }
     if let Request::Stop { mode } = request {
         if let Some(expected) = mode {
@@ -854,6 +882,9 @@ async fn perform_network(
         {
             return Ok(Expected::Closed);
         }
+        if external.is_some() {
+            app.state::<SessionResumeManager>().cancel_pending(app);
+        }
         stop_with_permit(app, true).await?;
         return Ok(Expected::Closed);
     }
@@ -866,19 +897,9 @@ async fn perform_network(
         && phase == RuntimePhase::Running
         && crate::system_proxy_status(app.clone()).await?.active;
     let (mode, transition) = plan(request, before, phase, system_active)?;
-    if external.is_some_and(|guard| !guard.allow_interruption)
-        && phase == RuntimePhase::Running
-        && matches!(
-            transition,
-            Transition::Cold {
-                stop_first: true,
-                ..
-            }
-        )
-    {
-        return Err(dto(AppError::Conflict(
-            "A core interruption requires explicit approval.".into(),
-        )));
+    if let Some(guard) = external {
+        external_transition(request, phase, &transition, guard.allow_interruption)?;
+        app.state::<SessionResumeManager>().cancel_pending(app);
     }
     transact(
         &mut NativeDriver(app, &core, external.is_none()),
@@ -1026,6 +1047,34 @@ async fn transact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_switch_cannot_implicitly_start_or_interrupt_a_core() {
+        let request = Request::Switch {
+            mode: NetworkMode::Tun,
+        };
+        let plan = Transition::Cold {
+            stop_first: false,
+            start: true,
+        };
+        assert!(external_transition(request, RuntimePhase::Stopped, &plan, true).is_err());
+        let plan = Transition::Cold {
+            stop_first: true,
+            start: true,
+        };
+        assert!(external_transition(request, RuntimePhase::Running, &plan, false).is_err());
+        assert!(external_transition(request, RuntimePhase::Running, &plan, true).is_ok());
+        assert!(external_transition(
+            Request::Start { mode: None },
+            RuntimePhase::Stopped,
+            &Transition::Cold {
+                stop_first: false,
+                start: true
+            },
+            false
+        )
+        .is_ok());
+    }
 
     #[test]
     fn stale_observations_are_dropped_during_and_after_mutation() {

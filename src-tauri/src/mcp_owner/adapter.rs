@@ -1182,9 +1182,14 @@ async fn run(
                 vec![json!({"name":name,"state":state,"delayMs":delay,"observedAt":Utc::now()})]
             };
             checked_scope(app, scope)?;
+            let verification = if measurements.iter().all(|m| m["state"] == "unavailable") {
+                "unknown"
+            } else {
+                "verified"
+            };
             Ok((
                 json!({"measurements":measurements,"scope":scope}),
-                "verified",
+                verification,
             ))
         }
         "serylane_node_test_start" => {
@@ -1237,6 +1242,7 @@ async fn run(
             let expected = text(a, "expectedState")?.to_owned();
             verify_network_state(app, &expected).await?;
             let previous = store.settings()?.network_mode;
+            let desired_before = store.state()?.desired_running;
             let (request, start_scope, interruption) = match call.name.as_str() {
                 "serylane_proxy_start" => {
                     tun_ready(app, previous).await?;
@@ -1261,7 +1267,7 @@ async fn run(
                     )
                 }
             };
-            let snap = proxy_control::execute_guarded(
+            let execution = proxy_control::execute_guarded(
                 app,
                 request,
                 Some(ExternalGuard {
@@ -1270,7 +1276,23 @@ async fn run(
                     allow_interruption: interruption,
                 }),
             )
-            .await?;
+            .await;
+            let snap = match execution {
+                Ok(snap) => snap,
+                Err(error) => {
+                    let mut failure = Failure::from(error);
+                    // The existing stop transaction records intent before
+                    // cleanup. A successful intent write with later failure
+                    // is partial, not a retryable or completed stop.
+                    if call.name == "serylane_proxy_stop"
+                        && desired_before
+                        && store.state().is_ok_and(|state| !state.desired_running)
+                    {
+                        failure.outcome = "partial";
+                    }
+                    return Err(failure);
+                }
+            };
             let state = store.state()?;
             let settings = store.settings()?;
             let runtime = app.state::<MihomoRuntime>().status(Some(app));
