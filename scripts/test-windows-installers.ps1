@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture, [string]$ProbeInstaller, [int]$ProbeRepeat = 16)
+param([Parameter(Mandatory)][ValidateSet('x64','arm64')][string]$Architecture, [string]$ProbeInstaller, [int]$ProbeRepeat = 16, [int]$ProbePollMs = 400, [switch]$ProbeTraceSuccessful)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 # Deliberately restricted to disposable GitHub-hosted Windows machines. Never
@@ -304,9 +304,9 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
                 }
                 if ([InstallerWindows]::UncheckRunApplication($window.Handle)) { $finished = $true }
                 $posted = [InstallerWindows]::PressButton($window.Handle, 1)
-                if ($posted) { $trace.Add("$($timer.ElapsedMilliseconds)ms Next posted ($snapshot)") }
+                if ($posted -and $trace.Count -lt 300) { $trace.Add("$($timer.ElapsedMilliseconds)ms Next posted ($snapshot)") }
             }
-            Start-Sleep -Milliseconds 400
+            Start-Sleep -Milliseconds $ProbePollMs
         }
         if (!$process.HasExited -or !$seen) {
             $exit = if ($process.HasExited) { $process.ExitCode } else { 'running' }
@@ -339,6 +339,9 @@ function Test-InteractiveLanguage([string]$file, [string]$directory, [bool]$canc
             Read-InitialLanguage (Join-Path $directory 'serylane.exe') 'ja' $false
             Uninstall-Package $file $directory
             Remove-Item -LiteralPath $dataRoot -Recurse -Force
+        }
+        if ($ProbeTraceSuccessful) {
+            foreach ($line in $trace) { Write-Host "PROBE success timeline: $line" }
         }
         Write-Host "PASS: $Architecture NSIS native language options, default and cancellation=$cancel."
     } finally {
@@ -513,6 +516,9 @@ if ($ProbeInstaller) {
     & node (Join-Path $repo 'scripts/verify-update-signature.mjs') (Join-Path $repo 'src-tauri/tauri.conf.json') $ProbeInstaller "$ProbeInstaller.sig"
     if ($LASTEXITCODE -ne 0) { throw 'Archived installer signature verification failed.' }
     Write-Host "PROBE archived installer hash=$((Get-FileHash -LiteralPath $ProbeInstaller).Hash); repeats=$ProbeRepeat"
+    if ($ProbePollMs -lt 400) {
+        Write-Host "PROBE stress: original UI driver poll interval=$ProbePollMs ms (control experiment, not natural reproduction)."
+    }
     for ($attempt = 1; $attempt -le $ProbeRepeat; $attempt++) {
         $directory = Join-Path $testRoot "language-cancel-$attempt"
         try {

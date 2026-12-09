@@ -35,4 +35,10 @@ jobs:
         run: |
           $package = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'failed-artifact-48314825962') -Recurse -File -Filter 'Serylane_0.7.55_arm64-setup.exe')
           if ($package.Count -ne 1) { throw 'Expected the single archived NSIS installer.' }
-          ./scripts/test-windows-installers.ps1 -Architecture arm64 -ProbeInstaller $package[0].FullName -ProbeRepeat 20
+          # First record one normal successful page sequence; independently stress the driver.
+          ./scripts/test-windows-installers.ps1 -Architecture arm64 -ProbeInstaller $package[0].FullName -ProbeRepeat 1 -ProbeTraceSuccessful
+      - name: Stress the original asynchronous Next navigation (1 ms polling)
+        shell: pwsh
+        run: |
+          $package = @(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'failed-artifact-48314825962') -Recurse -File -Filter 'Serylane_0.7.55_arm64-setup.exe')
+          ./scripts/test-windows-installers.ps1 -Architecture arm64 -ProbeInstaller $package[0].FullName -ProbeRepeat 10 -ProbePollMs 1
