@@ -20,13 +20,28 @@ export function newestSubscriptionStatus(previous: SubscriptionStatus | null | u
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 const byteValue = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
+let quotaFormats: ReturnType<typeof createQuotaFormats> | undefined;
+function createQuotaFormats(locale: string) {
+  return {
+    locale,
+    bytes: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
+    scaled: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }),
+    percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
+  };
+}
+function quotaNumberFormats() {
+  const locale = formatLocale();
+  if (!quotaFormats || quotaFormats.locale !== locale) quotaFormats = createQuotaFormats(locale);
+  return quotaFormats;
+}
+
 export function subscriptionBytes(value: unknown): string {
   const bytes = byteValue(value);
   if (bytes === null) return "—";
   if (bytes === 0) return "0 B";
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   const unit = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  return `${new Intl.NumberFormat(formatLocale(), { maximumFractionDigits: unit > 0 ? 1 : 0 }).format(bytes / 1024 ** unit)} ${units[unit]}`;
+  return `${(unit > 0 ? quotaNumberFormats().scaled : quotaNumberFormats().bytes).format(bytes / 1024 ** unit)} ${units[unit]}`;
 }
 
 export function subscriptionDate(value: string | null | undefined): string {
@@ -172,7 +187,7 @@ export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: 
   const compactUsed = usedUnit > 0 && used.slice(usedUnit) === total.slice(total.lastIndexOf(" ")) ? used.slice(0, usedUnit) : used;
   const allowance = usage.used === null && usage.quota === null ? notProvided()
     : `${usage.used === null ? "—" : escape(compactUsed)} / ${usage.quota === null ? text("额度未提供") : escape(total)}`;
-  const percent = usage.percent === null ? null : new Intl.NumberFormat(formatLocale(), { style: "percent", maximumFractionDigits: 0 }).format(usage.percent / 100);
+  const percent = usage.percent === null ? null : quotaNumberFormats().percent.format(usage.percent / 100);
   const progress = usage.progress === null ? "" : `<div class="sub-progress"><div class="subscription-usage-track" role="progressbar" aria-label="${label("ui-sub-table-usage", "流量用量")}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usage.progress.toFixed(2)}" aria-valuetext="${escape(percent)}"><span style="width:${usage.progress.toFixed(2)}%"></span></div><span>${escape(percent)}</span></div>`;
   const expiry = usage.expiryDate ? escape(new Intl.DateTimeFormat(formatLocale(), {year:"numeric",month:"2-digit",day:"2-digit"}).format(usage.expiryDate)) : notProvided();
   const notice = observationTone ? observation : usage.expired ? "到期时间 · 已到期" : usage.exhausted ? "额度已用尽" : null;

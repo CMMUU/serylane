@@ -11,8 +11,11 @@ use std::{
     collections::VecDeque,
     fs,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
+
+#[allow(dead_code, reason = "In-process boundary; no authorized GPUI producer/transport is registered yet")]
+pub(crate) mod diagnostic_counters;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 #[cfg(test)]
@@ -64,6 +67,7 @@ struct Journal {
     retention_days: u16,
     entries: VecDeque<Entry>,
     storage_error: Option<String>,
+    diagnostic_owner: Arc<diagnostic_counters::Owner>,
 }
 
 impl Journal {
@@ -90,6 +94,7 @@ impl Journal {
             retention_days: retention_days.clamp(1, 90),
             entries,
             storage_error,
+            diagnostic_owner: Arc::new(diagnostic_counters::Owner),
         };
         if journal.prune(now) {
             journal.persist();
@@ -97,12 +102,15 @@ impl Journal {
         journal
     }
 
+    fn retained_range(&self, now: i64) -> std::ops::RangeInclusive<i64> {
+        let retention_ms = i64::from(self.retention_days) * DAY_MS;
+        now.saturating_sub(retention_ms)..=now.saturating_add(60_000)
+    }
+
     fn prune(&mut self, now: i64) -> bool {
         let before = self.entries.len();
-        let retention_ms = i64::from(self.retention_days) * DAY_MS;
-        self.entries.retain(|entry| {
-            entry.0 >= now.saturating_sub(retention_ms) && entry.0 <= now.saturating_add(60_000)
-        });
+        let retained = self.retained_range(now);
+        self.entries.retain(|entry| retained.contains(&entry.0));
         while self.entries.len() > MAX_ENTRIES {
             self.entries.pop_front();
         }
@@ -144,15 +152,17 @@ impl Journal {
         self.persist();
     }
 
-    fn snapshot(&mut self, now: i64) -> Snapshot {
-        if self.prune(now) {
-            self.persist();
-        }
+    // Rendering never mutates the journal. Initialization, recording, retention changes,
+    // or the independent periodic prune continue to handle persistent expiry.
+    fn snapshot(&self, now: i64) -> Snapshot {
+        let retained = self.retained_range(now);
         Snapshot {
             entries: self
                 .entries
                 .iter()
                 .rev()
+                .filter(|entry| retained.contains(&entry.0))
+                .take(MAX_ENTRIES)
                 .map(|e| LogEntry {
                     timestamp: e.0,
                     level: match e.1 {
@@ -259,7 +269,7 @@ pub fn snapshot() -> AppResult<Snapshot> {
     JOURNAL
         .get()
         .and_then(|j| j.lock().ok())
-        .map(|mut journal| journal.snapshot(Utc::now().timestamp_millis()))
+        .map(|journal| journal.snapshot(Utc::now().timestamp_millis()))
         .ok_or_else(|| AppError::Io("应用日志尚未初始化".into()))
 }
 
@@ -304,8 +314,94 @@ mod tests {
         let mut reopened = Journal::open(path.clone(), now + 1, 3);
         assert_eq!(reopened.snapshot(now + 1).entries[0].count, 2);
         assert!(!fs::read_to_string(&path).unwrap().contains("timestamp"));
-        assert!(reopened.snapshot(now + 2 + RETENTION_MS).entries.is_empty());
+        let expiry = now + 2 + RETENTION_MS;
+        assert!(reopened.snapshot(expiry).entries.is_empty());
+        assert!(reopened.prune(expiry));
+        reopened.persist();
         assert_eq!(fs::read_to_string(path).unwrap(), "[]");
+    }
+
+
+    #[test]
+    fn refresh_hides_expired_events_without_rewriting_persisted_journal() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app-log-v1.json");
+        let mut writer = Journal::open(path.clone(), 0, 3);
+        writer.record(1, 0, Area::App, "Synthetic diagnostic A");
+        writer.record(DAY_MS, 1, Area::Subscription, "Synthetic diagnostic B");
+        let mut journal = Journal::open(path.clone(), DAY_MS, 3);
+        let at = RETENTION_MS + 2;
+        let old_bytes = fs::read(&path).unwrap();
+        let old_stamp = fs::metadata(&path).unwrap();
+        let before_memory = serde_json::to_vec(&journal.entries).unwrap();
+
+        // Journal::snapshot is the same operation used by the real application_logs command.
+        for _ in 0..2 {
+            let view = journal.snapshot(at);
+            assert_eq!(view.entries.len(), 1);
+            assert_eq!(view.entries[0].count, 1);
+            assert_eq!(view.entries[0].level, "warn");
+            assert_eq!(view.entries[0].source, "订阅任务");
+            assert_eq!(view.retention_hours, 72);
+            assert_eq!(view.max_bytes, MAX_BYTES);
+            assert!(view.storage_error.is_none());
+            assert_eq!(fs::read(&path).unwrap(), old_bytes, "read-only view must not persist");
+            let stamp = fs::metadata(&path).unwrap();
+            assert_eq!(stamp.modified().unwrap(), old_stamp.modified().unwrap());
+            assert_eq!(stamp.permissions().readonly(), old_stamp.permissions().readonly());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                assert_eq!(
+                    (stamp.ino(), stamp.mode(), stamp.ctime(), stamp.ctime_nsec()),
+                    (old_stamp.ino(), old_stamp.mode(), old_stamp.ctime(), old_stamp.ctime_nsec()),
+                );
+            }
+            assert_eq!(serde_json::to_vec(&journal.entries).unwrap(), before_memory);
+        }
+
+        // The application already calls the explicit maintenance path, independently of reads.
+        assert!(journal.prune(at));
+        journal.persist();
+        assert_ne!(fs::read(&path).unwrap(), old_bytes);
+        let disk: Vec<Entry> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(disk.len(), 1);
+        assert_eq!(disk[0].0, DAY_MS);
+    }
+
+    #[test]
+    fn read_projection_keeps_the_existing_precise_cutoffs_and_newest_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("app-log-v1.json");
+        let now = RETENTION_MS + 10;
+        let mut journal = Journal::open(path.clone(), now, 3);
+        journal.entries.extend([
+            Entry(9, 0, 0, "expired".into(), 1),
+            Entry(10, 0, 0, "at lower cutoff".into(), 2),
+            Entry(now + 60_000, 1, 8, "at upper cutoff".into(), 3),
+            Entry(now + 60_001, 2, 0, "too far ahead".into(), 4),
+        ]);
+        assert_eq!(
+            journal.snapshot(now).entries.iter().map(|e| (e.timestamp, e.count)).collect::<Vec<_>>(),
+            [(now + 60_000, 3), (10, 2)],
+        );
+        assert!(!path.exists(), "read-only view must not create a log");
+        assert_eq!(journal.entries.len(), 4);
+        journal.entries.clear();
+        // Directly fill past the normal writer limit to cover the same cap on read.
+        for n in 0..=MAX_ENTRIES {
+            journal.entries.push_back(Entry(10, 0, 0, "bounded".into(), n as u32 + 1));
+        }
+        let view_without_mutation = journal.snapshot(now);
+        assert_eq!(journal.entries.len(), MAX_ENTRIES + 1);
+        assert_eq!(view_without_mutation.entries.len(), MAX_ENTRIES);
+        assert_eq!(view_without_mutation.entries[0].count, MAX_ENTRIES as u32 + 1);
+        assert_eq!(view_without_mutation.entries.last().unwrap().count, 2);
+        assert!(journal.prune(now));
+        assert_eq!(
+            serde_json::to_vec(&view_without_mutation).unwrap(),
+            serde_json::to_vec(&journal.snapshot(now)).unwrap()
+        );
     }
 
     #[test]
@@ -352,7 +448,9 @@ mod tests {
         assert_eq!(journal.snapshot(4 * DAY_MS).retention_hours, 168);
         journal.retention_days = 1;
         assert_eq!(journal.snapshot(4 * DAY_MS).entries.len(), 1);
-        let mut journal = Journal::open(path, 4 * DAY_MS, 90);
+        assert!(journal.prune(4 * DAY_MS));
+        journal.persist();
+        let journal = Journal::open(path, 4 * DAY_MS, 90);
         assert_eq!(journal.snapshot(4 * DAY_MS).entries.len(), 1);
         assert_eq!(journal.snapshot(4 * DAY_MS).max_bytes, MAX_BYTES);
         for days in [1, 3, 90] {

@@ -47,6 +47,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serylane-profile-order = { path = "../crates/profile-order" }
 serde_yaml = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
 updater-http = { package = "reqwest", version = "0.13", default-features = false }

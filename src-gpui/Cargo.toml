@@ -1,0 +1,32 @@
+[package]
+name = "serylane-gpui-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[features]
+default = []
+fixture-display = ["dep:serylane-config-preview", "dep:serde_yaml"]
+fixture-backup = ["dep:serylane-backup-preview-display"]
+subscription-status-fixture = ["dep:serylane-subscription-display-fixture"]
+subscription-owned-readback = ["subscription-status-fixture"]
+fixture-app-update = ["dep:serylane-app-update-display-fixture"]
+fixture-core-metadata = ["dep:serylane-core-metadata-preflight"]
+
+[dependencies]
+serylane-core-metadata-preflight = { path = "core-metadata-model", version = "=0.1.0", optional = true }
+serylane-app-update-display-fixture = { path = "app-update-model/display", version = "=0.1.0", optional = true }
+serylane-subscription-display-fixture = { path = "../crates/subscription-display", optional = true }
+serylane-backup-preview-display = { path = "backup-model/display", version = "=0.1.0", optional = true }
+serylane-config-preview = { path = "../crates/config-preview", optional = true }
+serde_yaml = { version = "=0.9.34", optional = true }
+serylane-appearance-projection = { path = "settings-model/appearance", version = "=0.1.0" }
+serylane-settings-application-facade = { path = "settings-model/facade", version = "=0.1.0" }
+serylane-hotkey-apply-fixture = { path = "settings-model/hotkey-apply", version = "=0.1.0" }
+serylane-hotkey-data-preview = { path = "settings-model/hotkey-data", version = "=0.1.0" }
+serylane-settings-transaction-fixture = { path = "settings-model/transaction", version = "=0.1.0" }
+serylane-profile-order = { path = "../crates/profile-order" }
+tempfile = "3"
+gpui = { git = "https://github.com/zed-industries/zed", rev = "f00a94318c059f03892e04f82343e899fbfaa844", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "f00a94318c059f03892e04f82343e899fbfaa844", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }

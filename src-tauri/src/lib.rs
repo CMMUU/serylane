@@ -336,6 +336,21 @@ async fn list_subscriptions(app: AppHandle) -> Result<Vec<SubscriptionOverview>,
 }
 
 #[tauri::command]
+async fn reorder_profile(
+    app: AppHandle,
+    request: serylane_profile_order::MoveRequest,
+) -> Result<serylane_profile_order::Receipt, AppErrorDto> {
+    let lifecycle = &lifecycle::PROCESS_LIFECYCLE;
+    let ticket = lifecycle.ticket().map_err(|error| dto(AppError::Conflict(error.to_string())))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        lifecycle.check(ticket).map_err(|error| dto(AppError::Conflict(error.to_string())))?;
+        profile_service::reorder_profile(&app, &request).map_err(dto)
+    })
+    .await
+    .map_err(|_| dto(AppError::Io("未能读回配置排序结果，请刷新列表".into())))?
+}
+
+#[tauri::command]
 async fn get_profile_details(
     app: AppHandle,
     profile_id: Uuid,
@@ -2119,6 +2134,7 @@ pub fn run() {
             inspect_mihomo_yaml,
             list_profiles,
             list_subscriptions,
+            reorder_profile,
             subscription_edit::read_subscription_edit,
             subscription_edit::save_subscription_edit,
             get_profile_details,

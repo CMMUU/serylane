@@ -1,0 +1,12 @@
+[package]
+name = "serylane-backup-preview-display"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+serylane-backup-flow-fixture = { path = "../flow", version = "=0.1.0" }
+serylane-export-fixture-writer = { path = "../writer", version = "=0.1.0" }
+serylane-restore-dryrun-model = { path = "../planner", version = "=0.1.0" }

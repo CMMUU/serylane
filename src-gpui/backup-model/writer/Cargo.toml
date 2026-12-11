@@ -1,0 +1,11 @@
+[package]
+name = "serylane-export-fixture-writer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+serylane-backup-metadata-preview = { path = "../metadata", version = "=0.1.0" }
+zip = { version = "=9.1.3", default-features = false }

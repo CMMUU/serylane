@@ -7,10 +7,15 @@ use crate::models::{
 use crate::user_rules::UserRulesDocument;
 use chrono::Utc;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serylane_profile_order::{
+    CatalogRow, Group, MoveRequest, OrderError, OrderGuard, ProfileOrderStore, Receipt,
+};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
@@ -206,6 +211,47 @@ impl AppStorage {
         Ok(profiles)
     }
 
+    /// Presentation applies a separate ordering. Import deduplication and
+    /// background observers still use the unchanged legacy list above.
+    pub fn list_profiles_in_display_order(&self) -> AppResult<Vec<ProfileRecord>> {
+        let mut profiles = self.profile_order_catalog()?;
+        let rows = profile_order_rows(&profiles);
+        // Keep existing read surfaces available if the optional sidecar is
+        // corrupt or inaccessible. Reorder independently rejects that file
+        // and never replaces or repairs it implicitly.
+        let Ok(store) = ProfileOrderStore::open(&self.root) else {
+            return Ok(profiles);
+        };
+        let Ok(snapshot) = store.snapshot(&rows) else {
+            return Ok(profiles);
+        };
+        if snapshot.manual {
+            let positions = snapshot
+                .ordered_ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| (id, index))
+                .collect::<HashMap<_, _>>();
+            profiles.sort_by_key(|profile| positions.get(&profile.id).copied().unwrap_or(usize::MAX));
+        }
+        Ok(profiles)
+    }
+
+    pub fn reorder_profile_display(&self, request: &MoveRequest) -> AppResult<Receipt> {
+        let store = ProfileOrderStore::open(&self.root).map_err(profile_order_error)?;
+        let mut guard = store.try_lock().map_err(profile_order_error)?;
+        let rows = profile_order_rows(&self.profile_order_catalog()?);
+        guard.reorder(&rows, request).map_err(profile_order_error)
+    }
+
+    fn profile_order_catalog(&self) -> AppResult<Vec<ProfileRecord>> {
+        let mut profiles = self.list_profiles()?;
+        profiles.sort_by(|left, right| {
+            right.updated_at.cmp(&left.updated_at).then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(profiles)
+    }
+
     pub fn create_profile(
         &self,
         display_name: String,
@@ -218,10 +264,12 @@ impl AppStorage {
         let profile = ProfileRecord::new(display_name.chars().take(128).collect(), source);
         let directory = self.profile_dir(profile.id);
         let revisions = directory.join("revisions");
+        let order = ProfileOrderStore::open(&self.root).map_err(profile_order_error)?;
+        let _membership = lock_profile_membership(&order)?;
         fs::create_dir_all(&revisions)?;
         set_private_directory_permissions(&directory)?;
         set_private_directory_permissions(&revisions)?;
-        self.save_profile(&profile)?;
+        self.write_profile_metadata(&profile)?;
         Ok(profile)
     }
 
@@ -237,6 +285,12 @@ impl AppStorage {
     }
 
     pub fn save_profile(&self, profile: &ProfileRecord) -> AppResult<()> {
+        let order = ProfileOrderStore::open(&self.root).map_err(profile_order_error)?;
+        let _membership = lock_profile_membership(&order)?;
+        self.write_profile_metadata(profile)
+    }
+
+    fn write_profile_metadata(&self, profile: &ProfileRecord) -> AppResult<()> {
         write_json_atomic(&self.profile_dir(profile.id).join("metadata.json"), profile)
     }
 
@@ -409,6 +463,8 @@ impl AppStorage {
         let _observation = OBSERVATION_WRITE
             .lock()
             .map_err(|_| AppError::Io("订阅记录锁已损坏".into()))?;
+        let order = ProfileOrderStore::open(&self.root).map_err(profile_order_error)?;
+        let _membership = lock_profile_membership(&order)?;
         let state = self.state()?;
         if state.active_profile_id == Some(profile_id) {
             return Err(AppError::Conflict("正在使用的配置不能删除".to_string()));
@@ -428,6 +484,8 @@ impl AppStorage {
         let _observation = OBSERVATION_WRITE
             .lock()
             .map_err(|_| AppError::Io("订阅记录锁已损坏".into()))?;
+        let order = ProfileOrderStore::open(&self.root).map_err(profile_order_error)?;
+        let _membership = lock_profile_membership(&order)?;
         self.load_profile(profile_id)?;
         let old_state = self.state()?;
         if old_state.active_profile_id == Some(profile_id) && old_state.desired_running {
@@ -527,6 +585,8 @@ impl AppStorage {
         if !journal.exists() {
             return Ok(());
         }
+        let order = ProfileOrderStore::open(&self.root).map_err(profile_order_error)?;
+        let _membership = lock_profile_membership(&order)?;
         let deletion: ProfileDeletion = read_json(&journal)?;
         self.commit_profile_deletion(deletion.profile_id, deletion.was_active)?;
         self.finish_profile_deletion(deletion.profile_id)
@@ -759,6 +819,47 @@ impl AppStorage {
     }
 }
 
+fn profile_order_rows(profiles: &[ProfileRecord]) -> Vec<CatalogRow> {
+    profiles
+        .iter()
+        .map(|profile| CatalogRow {
+            id: profile.id,
+            group: if matches!(profile.source, ProfileSource::RemoteSubscription { .. }) {
+                Group::Remote
+            } else {
+                Group::Local
+            },
+            created: (profile.created_at.timestamp(), profile.created_at.timestamp_subsec_nanos()),
+        })
+        .collect()
+}
+
+fn lock_profile_membership(store: &ProfileOrderStore) -> AppResult<OrderGuard<'_>> {
+    // Older app operations should not fail on normal short sorting writes.
+    // Wait only on the filesystem worker, never across network or native calls.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        match store.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(OrderError::Busy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(profile_order_error(error)),
+        }
+    }
+}
+
+fn profile_order_error(error: OrderError) -> AppError {
+    match error {
+        OrderError::Busy | OrderError::Stale => {
+            AppError::Conflict("配置顺序已变化或正在保存，请刷新列表后重试".into())
+        }
+        OrderError::InvalidRequest => AppError::InvalidInput("不能移动到不同类型的配置或无效位置".into()),
+        OrderError::InvalidDocument => AppError::Io("已有配置顺序记录无效，未覆盖原记录".into()),
+        OrderError::InvalidCatalog | OrderError::Io(_) => AppError::Io("无法读取或保存配置顺序".into()),
+    }
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -852,6 +953,83 @@ fn secure_existing_tree(path: &Path) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+    fn profile_order_fixture(storage: &AppStorage, name: &str, updated: i64, remote: bool) -> Uuid {
+        let source = if remote {
+            ProfileSource::RemoteSubscription {
+                url: format!("https://{name}.example.invalid/profile"),
+                user_agent: "synthetic-only".into(),
+            }
+        } else {
+            ProfileSource::Inline { label: name.into() }
+        };
+        let mut profile = storage.create_profile(name.into(), source).unwrap();
+        profile.updated_at = chrono::DateTime::from_timestamp(updated, 0).unwrap();
+        storage.save_profile(&profile).unwrap();
+        profile.id
+    }
+
+    #[test]
+    fn profile_order_persists_display_only_and_preserves_non_display_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = AppStorage::from_root(dir.path().into()).unwrap();
+        let a = profile_order_fixture(&storage, "a", 30, true);
+        let x = profile_order_fixture(&storage, "x", 20, false);
+        let b = profile_order_fixture(&storage, "b", 10, true);
+        let protected = [
+            ("state.json", b"fixture-state".as_slice()),
+            ("settings.json", b"fixture-settings".as_slice()),
+            ("runtime/active.yaml", b"fixture-runtime".as_slice()),
+        ];
+        for (path, bytes) in protected {
+            fs::write(dir.path().join(path), bytes).unwrap();
+        }
+        let fixed = storage.profile_dir(a).join("openai-selection.json");
+        fs::write(&fixed, b"fixture-fixed-node").unwrap();
+        let metadata = storage.profile_dir(a).join("metadata.json");
+        let metadata_before = fs::read(&metadata).unwrap();
+        let request = serylane_profile_order::MoveRequest {
+            move_id: b,
+            anchor_id: a,
+            placement: serylane_profile_order::Placement::Before,
+            group: serylane_profile_order::Group::Remote,
+            expected_visible_ids: vec![a, b],
+        };
+        let result = storage.reorder_profile_display(&request).unwrap();
+        assert!(result.changed);
+        assert_eq!(result.ordered_ids, [b, x, a]);
+        let reopened = AppStorage::from_root(dir.path().into()).unwrap();
+        let ids = |records: Vec<ProfileRecord>| records.into_iter().map(|record| record.id).collect::<Vec<_>>();
+        assert_eq!(ids(reopened.list_profiles_in_display_order().unwrap()), [b, x, a]);
+        assert_eq!(ids(reopened.list_profiles().unwrap()), [a, x, b]);
+        for (path, bytes) in protected {
+            assert_eq!(fs::read(dir.path().join(path)).unwrap(), bytes);
+        }
+        assert_eq!(fs::read(metadata).unwrap(), metadata_before);
+        assert_eq!(fs::read(fixed).unwrap(), b"fixture-fixed-node");
+    }
+
+    #[test]
+    fn profile_order_rejects_stale_membership_and_does_not_replace_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = AppStorage::from_root(dir.path().into()).unwrap();
+        let a = profile_order_fixture(&storage, "a", 30, true);
+        let b = profile_order_fixture(&storage, "b", 10, true);
+        let request = serylane_profile_order::MoveRequest {
+            move_id: b,
+            anchor_id: a,
+            placement: serylane_profile_order::Placement::Before,
+            group: serylane_profile_order::Group::Remote,
+            expected_visible_ids: vec![a, b],
+        };
+        storage.delete_profile(a).unwrap();
+        assert!(matches!(storage.reorder_profile_display(&request), Err(AppError::Conflict(_))));
+        let sidecar = dir.path().join(serylane_profile_order::ORDER_FILE);
+        assert!(!sidecar.exists());
+        fs::write(&sidecar, b"invalid fixture data").unwrap();
+        assert_eq!(storage.list_profiles_in_display_order().unwrap()[0].id, b);
+        assert!(matches!(storage.reorder_profile_display(&request), Err(AppError::Io(_))));
+        assert_eq!(fs::read(sidecar).unwrap(), b"invalid fixture data");
+    }
     #[test]
     fn a_new_profile_prompts_until_the_system_preference_is_confirmed() {
         let directory = tempfile::tempdir().unwrap();
@@ -940,7 +1118,7 @@ mod tests {
 
     use super::AppStorage;
     use crate::error::AppError;
-    use crate::models::{OpenAiPolicy, ProfileSource, SubscriptionUsage, ValidationReport};
+    use crate::models::{OpenAiPolicy, ProfileRecord, ProfileSource, SubscriptionUsage, ValidationReport};
     use std::fs;
     use uuid::Uuid;
 

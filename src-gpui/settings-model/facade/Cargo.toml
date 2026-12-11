@@ -1,0 +1,13 @@
+[package]
+name = "serylane-settings-application-facade"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+serylane-settings-transaction-fixture = { path = "../transaction", version = "=0.1.0" }
+serylane-hotkey-apply-fixture = { path = "../hotkey-apply", version = "=0.1.0" }
+serylane-hotkey-data-preview = { path = "../hotkey-data", version = "=0.1.0" }
+serylane-appearance-projection = { path = "../appearance", version = "=0.1.0" }

@@ -133,7 +133,7 @@ pub struct SubscriptionOverview {
 
 pub fn list_profiles(app: &AppHandle) -> AppResult<Vec<PublicProfileRecord>> {
     Ok(AppStorage::from_app(app)?
-        .list_profiles()?
+        .list_profiles_in_display_order()?
         .iter()
         .map(PublicProfileRecord::from)
         .collect())
@@ -168,7 +168,7 @@ pub fn list_subscriptions(app: &AppHandle) -> AppResult<Vec<SubscriptionOverview
     let storage = AppStorage::from_app(app)?;
     let active_profile_id = storage.state()?.active_profile_id;
     storage
-        .list_profiles()?
+        .list_profiles_in_display_order()?
         .into_iter()
         .filter(|profile| matches!(profile.source, ProfileSource::RemoteSubscription { .. }))
         .map(|profile| {
@@ -193,6 +193,13 @@ pub fn list_subscriptions(app: &AppHandle) -> AppResult<Vec<SubscriptionOverview
             })
         })
         .collect()
+}
+
+pub fn reorder_profile(
+    app: &AppHandle,
+    request: &serylane_profile_order::MoveRequest,
+) -> AppResult<serylane_profile_order::Receipt> {
+    AppStorage::from_app(app)?.reorder_profile_display(request)
 }
 
 pub fn profile_details(app: &AppHandle, profile_id: Uuid) -> AppResult<ProfileDetails> {

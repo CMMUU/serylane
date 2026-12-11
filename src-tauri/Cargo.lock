@@ -3777,6 +3777,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "serylane-profile-order",
  "sha2",
  "sys-locale",
  "sysinfo",
@@ -3796,6 +3797,16 @@ dependencies = [
  "windows 0.61.3",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
+]
+
+[[package]]
+name = "serylane-profile-order"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
