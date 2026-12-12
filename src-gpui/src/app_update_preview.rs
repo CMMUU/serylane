@@ -37,6 +37,18 @@ impl Scenario {
         }
     }
 
+    /// Move between the read-only status samples without requiring a mouse.
+    /// The preview deliberately has no live update action; keyboard input only
+    /// changes which synthetic row is displayed.
+    pub(crate) fn keyboard_index(key: &str, current: usize) -> Option<usize> {
+        let last = Self::ALL.len().saturating_sub(1);
+        match key {
+            "left" | "up" if current > 0 => Some(current - 1),
+            "right" | "down" if current < last => Some(current + 1),
+            _ => None,
+        }
+    }
+
     fn metadata(self) -> StatusFixture<'static> {
         let candidate = InfoFixture {
             current_version: "0.7.54",
@@ -274,6 +286,16 @@ mod tests {
             assert_eq!(row.target, "macOS Apple Silicon");
             assert!(!row.detail.contains("通过"));
         }
+    }
+
+    #[test]
+    fn keyboard_navigation_stays_inside_status_samples() {
+        assert_eq!(Scenario::keyboard_index("right", 0), Some(1));
+        assert_eq!(Scenario::keyboard_index("down", 3), Some(4));
+        assert_eq!(Scenario::keyboard_index("left", 4), Some(3));
+        assert_eq!(Scenario::keyboard_index("up", 0), None);
+        assert_eq!(Scenario::keyboard_index("right", 4), None);
+        assert_eq!(Scenario::keyboard_index("enter", 2), None);
     }
 
     #[test]

@@ -580,6 +580,27 @@ impl Preview {
             cx.stop_propagation();
             return;
         }
+        #[cfg(feature = "fixture-app-update")]
+        if self.selected == SETTINGS_PAGE {
+            if let Some(current) = self
+                .app_update_focus
+                .iter()
+                .position(|focus| focus.is_focused(window))
+            {
+                if let Some(next) =
+                    app_update_preview::Scenario::keyboard_index(&event.keystroke.key, current)
+                {
+                    if !event.is_held {
+                        self.app_update_focus[next].focus(window, cx);
+                        self.app_update_scenario = app_update_preview::Scenario::ALL[next];
+                        cx.notify();
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         let previously_focused = self.sidebar_focus.is_focused(window);
         let Some(action) = navigation::key_action(
             &event.keystroke.key,
