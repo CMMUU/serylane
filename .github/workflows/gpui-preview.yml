@@ -36,33 +36,27 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
             libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 \
-            libssl-dev libasound2-dev libudev-dev libclang-dev fonts-noto-cjk xvfb xauth weston
+            libssl-dev libasound2-dev libudev-dev libclang-dev fonts-noto-cjk xvfb xauth weston wayland-utils
       - run: cargo test --locked
       - run: cargo test --all-features --locked
       - run: cargo build --all-features --locked
       - run: python preview.py package
       - name: Packaged application
         if: runner.os != 'Linux'
-        run: python preview.py smoke
+        run: |
+          python preview.py smoke
+          python preview.py visible
       - name: X11
         id: x11
         if: runner.os == 'Linux'
-        run: env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 xvfb-run -a python preview.py smoke
+        run: |
+          unset WAYLAND_DISPLAY
+          export XDG_SESSION_TYPE=x11
+          xvfb-run -a python preview.py smoke
+          xvfb-run -a python preview.py visible
       - name: Wayland
         if: always() && runner.os == 'Linux' && steps.x11.outcome != 'skipped'
-        run: |
-          unset DISPLAY
-          XDG_RUNTIME_DIR="$(mktemp -d)"
-          export XDG_RUNTIME_DIR WAYLAND_DISPLAY=gpui-qa XDG_SESSION_TYPE=wayland
-          weston --backend=headless-backend.so --socket=gpui-qa --idle-time=0 --width=1440 --height=900 &
-          pid=$!
-          trap 'kill "$pid"' EXIT
-          for _ in {1..50}; do
-            if test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"; then break; fi
-            sleep .2
-          done
-          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-          python preview.py smoke
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" bash wayland-qa.sh
       - uses: actions/upload-artifact@v4
         with:
           name: QA-only-${{ matrix.os }}-${{ github.sha }}

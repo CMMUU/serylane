@@ -1,5 +1,6 @@
 """Build and check a local QA archive. No publisher, updater or network client."""
 import hashlib
+import os
 import platform
 import plistlib
 import shutil
@@ -44,34 +45,53 @@ def package():
     print(checksum, ARCHIVE)
 
 
-def smoke():
-    with tempfile.TemporaryDirectory() as temp:
+def smoke(visible=False):
+    # Avoid AppKit sandbox-extension warnings for bundles under /var/folders.
+    mac = sys.platform == "darwin"
+    base = Path.home() / "Library/Caches" if mac else None
+    checksum = hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
+    if ARCHIVE.with_suffix(".zip.sha256").read_text() != f"{checksum}  {ARCHIVE.name}\n":
+        raise RuntimeError("QA archive checksum mismatch")
+    with tempfile.TemporaryDirectory(dir=base, prefix="serylane-preview-") as temp:
         root = Path(temp)
-        with zipfile.ZipFile(ARCHIVE) as archive:
-            archive.extractall(root)
+        if mac:
+            subprocess.run(["ditto", "-x", "-k", ARCHIVE, root], check=True)
+        else:
+            with zipfile.ZipFile(ARCHIVE) as archive:
+                archive.extractall(root)
         executable, = root.rglob(BINARY)
-        executable.chmod(0o755)
-        if sys.platform == "darwin":
-            subprocess.run(["codesign", "--verify", "--strict", str(executable.parents[2])], check=True)
-        for mode, markers in [
-            ("--simulate-open-error", ["window failed: injected"]),
-            ("--smoke", ["first frame", "frame after down", "frame after t", "navigation and theme passed"]),
+        if mac:
+            app = executable.parents[2]
+            subprocess.run(["bash", "verify-preview-macos.sh", app, "qa"], check=True)
+        elif sys.platform != "win32":
+            executable.chmod(0o755)
+        mode = "--visible-smoke" if visible else "--smoke"
+        frame = "visible frame" if visible else "frame"
+        for option, expected, markers in [
+            ("--simulate-open-error", 1, ["window failed: injected"]),
+            (mode, 0, ["first frame", f"{frame} after down", f"{frame} after t",
+                       "navigation and theme passed"]),
         ]:
-            result = subprocess.run([str(executable), mode], cwd=root,
-                                    stderr=subprocess.PIPE, timeout=30)
-            log = result.stderr.decode(errors="replace")
-            print(mode, result.returncode, log, flush=True)
-            result.check_returncode()
-            if any(marker not in log for marker in markers):
-                raise RuntimeError(f"Missing evidence for {mode}")
-            if mode == "--simulate-open-error" and "first frame" in log:
+            launch = visible and mac and option == mode
+            log_path = root / "launch.log"
+            command = (["open", "-n", "-W", "--stderr", log_path, app, "--args", option]
+                       if launch else [executable, option])
+            result = subprocess.run(command, cwd=root, stderr=subprocess.PIPE, timeout=30)
+            log = log_path.read_text() if launch else result.stderr.decode(errors="replace")
+            print(option, "launcher" if launch else "process", result.returncode, log, flush=True)
+            if sys.platform == "linux" and option == mode:
+                backend = {"wayland": "Wayland", "x11": "X11"}[os.environ["XDG_SESSION_TYPE"]]
+                markers.append(f"compositor {backend}")
+            if result.returncode != expected or any(marker not in log for marker in markers):
+                raise RuntimeError(f"Unexpected exit or missing evidence for {option}")
+            if expected and "first frame" in log:
                 raise RuntimeError("Opened a window after failure")
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["package"]:
         package()
-    elif sys.argv[1:] == ["smoke"]:
-        smoke()
+    elif sys.argv[1:] in (["smoke"], ["visible"]):
+        smoke(sys.argv[1] == "visible")
     else:
-        sys.exit("Run preview.py package or preview.py smoke from src-gpui")
+        sys.exit("Run preview.py package, smoke or visible from src-gpui")

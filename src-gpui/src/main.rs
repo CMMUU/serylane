@@ -78,7 +78,7 @@ struct Preview {
     #[cfg(feature = "fixture-core-metadata")]
     core_metadata_focus: [FocusHandle; core_metadata_preview::Choice::ALL.len()],
     theme_override: Option<ThemeMode>,
-    first_frame: bool,
+    frames: u64,
 }
 
 fn shows_rules_fixture(page: usize) -> bool {
@@ -1049,8 +1049,8 @@ mod sidebar_accessibility {
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.first_frame {
-            self.first_frame = false;
+        self.frames += 1;
+        if self.frames == 1 {
             eprintln!("serylane-gpui: first frame");
         }
         let p = self
@@ -1284,28 +1284,41 @@ fn window_appearance_variants_map_to_the_two_follow_system_schemes() {
     }
 }
 
-fn open_failed(cx: &App, error: impl std::fmt::Display) {
+fn open_failed(error: impl std::fmt::Display) -> ! {
     eprintln!("serylane-gpui: window failed: {error:#}");
-    cx.quit();
+    // AppKit terminate: exits successfully even if startup failed. No window exists.
+    std::process::exit(1);
 }
 
 // Exercise the real window's event dispatch, without injecting system input.
-fn smoke(handle: gpui::WindowHandle<Preview>, cx: &mut App) {
+fn smoke(handle: gpui::WindowHandle<Preview>, visible: bool, cx: &mut App) {
     let window = gpui::AnyWindowHandle::from(handle);
     cx.spawn(async move |cx| {
         let delay = std::time::Duration::from_millis(800);
+        let mut previous = 0;
         for key in ["down", "t"] {
             cx.background_executor().timer(delay).await;
             window
                 .update(cx, |root, window, cx| {
                     let preview = root.downcast::<Preview>().ok().unwrap();
-                    assert!(!preview.read(cx).first_frame);
+                    let frames = preview.read(cx).frames;
+                    assert!(frames > previous, "missing render before {key}");
+                    previous = frames;
                     assert!(window.viewport_size().width > px(0.));
                     window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                    // An occluded window may receive no OS frame callbacks.
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                    eprintln!("serylane-gpui: frame after {key}");
+                    if visible {
+                        eprintln!("serylane-gpui: visibility {:?}", window.visibility());
+                        window.on_next_frame(move |window, _| {
+                            if window.is_visible() {
+                                eprintln!("serylane-gpui: visible frame after {key}");
+                            }
+                        });
+                    } else {
+                        // An occluded window may receive no OS frame callbacks.
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        eprintln!("serylane-gpui: frame after {key}");
+                    }
                 })
                 .unwrap();
         }
@@ -1319,6 +1332,8 @@ fn smoke(handle: gpui::WindowHandle<Preview>, cx: &mut App) {
                     navigation::step(navigation::SUBSCRIPTIONS, 1)
                 );
                 assert!(view.theme_override.is_some());
+                assert!(view.frames > previous, "missing render after theme change");
+                eprintln!("serylane-gpui: rendered {} frames", view.frames);
                 eprintln!("serylane-gpui: navigation and theme passed");
                 window.remove_window();
             })
@@ -1331,7 +1346,8 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
         let mode = std::env::args_os().nth(1);
-        let check = mode.as_deref() == Some("--smoke".as_ref());
+        let visible = mode.as_deref() == Some("--visible-smoke".as_ref());
+        let check = visible || mode.as_deref() == Some("--smoke".as_ref());
         let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
         let opening = if mode.as_deref() == Some("--simulate-open-error".as_ref()) {
             gpui::Task::ready(Err(std::io::Error::other("injected").into()))
@@ -1344,10 +1360,10 @@ fn main() {
                 Ok(handle) if check => {
                     #[cfg(target_os = "linux")]
                     eprintln!("serylane-gpui: compositor {}", cx.compositor_name());
-                    smoke(handle, cx);
+                    smoke(handle, visible, cx);
                 }
                 Ok(_) => cx.activate(true),
-                Err(error) => open_failed(cx, error),
+                Err(error) => open_failed(error),
             });
         })
         .detach();
@@ -1484,7 +1500,7 @@ fn open_preview(
                     #[cfg(feature = "fixture-core-metadata")]
                     core_metadata_focus,
                     theme_override: None,
-                    first_frame: true,
+                    frames: 0,
                 }
             })
         },
