@@ -1,0 +1,18 @@
+[package]
+name = "serylane-install"
+version = "0.1.2"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+base64 = "0.22"
+minisign-verify = "0.2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+libc = "0.2"
+
+[profile.release]
+strip = true

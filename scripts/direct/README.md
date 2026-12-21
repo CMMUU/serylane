@@ -4,12 +4,14 @@
 
 ## 随包安装入口（待签名发行）
 
-正式分发前，构建方用受信仓库在含有 direct.json、签名 direct.json.sig 和对应候选的目录执行 `python3 scripts/direct/bundle.py PACKAGE`，再对整个分发包做可信签名。用户从已验证来源取得完整包，在解压目录选择一个命令。无需复制程序文件或迁移配置。Python 3.9+ 与 Node 22 仍是运行依赖，Windows 可用 python 代替 python3。
+用户从受信来源取得完整签名包，在解压目录选择一个目标，不需要安装 Python、Node、Rust 或开发工具。必须正常退出目标应用并拥有父目录的写权限。Mac 和 Linux 执行下列命令之一，Windows PowerShell 将程序名改为 `.\Serylane-Install.exe`。
 
 ```sh
-python3 Install.pyz stable "原正式应用完整路径"
-python3 Install.pyz preview "原预览应用完整路径"
+./Serylane-Install stable "原正式应用完整路径"
+./Serylane-Install preview "原预览应用完整路径"
 ```
+
+构建方在对应原生平台执行 `cargo build --manifest-path scripts/direct/native/Cargo.toml --release --locked`，Windows 构建设置 RUSTFLAGS 为 `-C target-feature=+crt-static`。将产物 serylane-install（Windows 带 .exe）改名 Serylane-Install 并与 direct.json、direct.json.sig 和候选放在同一目录，再对整个分发包做可信签名。程序内置原更新公钥，使用 minisign-verify 校验清单并校验应用树摘要。QA 在隔离构建副本使用临时公钥，无运行时换钥参数。旧版 Python 工具仅用于开发回归。
 
 Mac 指向 .app，Windows 指向原 exe，Linux 正式版指向原 AppImage，预览指向解压出的程序。安装器和验签程序本身必须来自受信分发包。测试包使用临时公钥，仅供隔离 CI 使用。本分支不发布安装包。
 
@@ -22,14 +24,14 @@ Mac 指向 .app，Windows 指向原 exe，Linux 正式版指向原 AppImage，�
 - 正式宿主仅在编译时指定 SERYLANE_DASHBOARD_SHA256 且需要初始显示窗口时启用 GPUI。宿主通过正式存储读取启动快照，匿名管道仅发送六个计数，子进程不接收订阅地址、名称或节点内容。关闭概览或点击管理进入原完整界面。子进程缺失、摘要错误、读取或启动失败仍走原界面。隐藏登录保持原行为。原业务仍由 Tauri 负责，GPUI 目前只提供中文启动概览。
 - 按 v0.7.28 完整包手动覆盖契约，先正常退出目标，检测到目标进程或相关服务则拒装。不会强杀、改代理或申请提权。进程名检查可能保守地阻止其他同名程序运行时安装。需目标父目录写权限。
 
-下列命令是未来受信签名包的入口。Python 3.9+、Node 22 和受信仓库必需。随包 direct.json.sig 需由既有更新公钥验证，绑定通道、版本、系统架构、旧包白名单和新包大小、SHA-256 树摘要。签名的发布清单尚未生成。开发测试使用独立临时密钥和仓库副本，公开入口没有跳过验签的开关。
+以下为旧版开发回归命令，仍需要 Python 3.9+、Node 22 和受信仓库。随包 direct.json.sig 需由既有更新公钥验证，绑定通道、版本、系统架构、旧包白名单和新包大小、SHA-256 树摘要。签名的发布清单尚未生成。开发测试使用独立临时密钥和仓库副本，公开入口没有跳过验签的开关。
 
 ```sh
 python3 scripts/direct/install.py stable "$STABLE_TARGET" "$PACKAGE/stable"
 python3 scripts/direct/install.py preview "$PREVIEW_TARGET" "$PACKAGE/preview"
 ```
 
-同卷锁目录 .目标名.gpui-012 保留 previous。预检通过后原子改名备份，再改名放入新包。探测失败保留失败副本并恢复原包，两个改名间中断可重跑相同命令恢复后续装。已装相同字节再次执行只探测。身份不明、备份冲突、篡改或链接异常停止。Windows 可能遗留未引用的摘要伴随文件。两次改名有短暂空档，未证明断电持久性或与第三方安装器并发安全。macOS 候选仅临时签名，无法证明 Developer ID、公证、服务授权或 TUN 可用。
+同卷锁目录 .目标名.gpui-012 保留 previous（Windows 为 previous.exe）。预检通过后原子改名备份，再改名放入新包。探测失败保留失败副本并恢复原包，两个改名间中断可重跑相同命令恢复后续装。已装相同字节再次执行只探测。身份不明、备份冲突、篡改或链接异常停止。Windows 可能遗留未引用的摘要伴随文件。两次改名有短暂空档，未证明断电持久性或与第三方安装器并发安全。macOS 候选仅临时签名，无法证明 Developer ID、公证、服务授权或 TUN 可用。
 
 ## 隔离复现
 

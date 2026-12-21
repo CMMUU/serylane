@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from bundle import bundle
+from native_gate import build_installer, invoke_installer, negative_cases
 import zipfile
 from unittest.mock import patch
 
@@ -135,8 +135,35 @@ def signed_cli(root, package, channel, target):
         (tool / "src-tauri/tauri.conf.json").write_text(json.dumps(
             {"plugins": {"updater": {"pubkey": signed["pubkey"]}}}))
         (package / "direct.json.sig").write_text(signed["signature"])
-        bundle(package, tool)
-    return [sys.executable, package / "Install.pyz", channel, target]
+        build_installer(tool, package)
+    return [package / ("Serylane-Install.exe" if OS == "windows" else "Serylane-Install"), channel, target]
+
+
+def native_rollback(root, package, channel, target, cli, before):
+    # Sign a test-only payload whose identity probe cannot succeed. It never
+    # has access to application data. Check restoration by the real binary.
+    case = root / ("failed-probe-" + channel)
+    bad = case / "package"
+    stable = channel == "stable"
+    if not case.exists():
+        bad.mkdir(parents=True)
+        payload = bad / target_payload(stable)
+        if OS == "macos":
+            binary = payload / "Contents/MacOS" / (tx.STABLE if stable else tx.PREVIEW)
+            binary.parent.mkdir(parents=True)
+        else:
+            binary = payload
+        shutil.copy2(cli[0], binary)
+        manifest = json.loads((package / "direct.json").read_bytes())
+        manifest["new"] = fingerprint(payload)
+        if "dashboard" in manifest:
+            name = "serylane-dashboard-" + manifest["dashboard"] + ".exe"
+            shutil.copy2(package / name, bad / name)
+        (bad / "direct.json").write_text(json.dumps(manifest))
+    failure = invoke_installer(signed_cli(case, bad, channel, target))
+    require(failure.returncode == 1 and b"Restored previous application." in failure.stderr)
+    require(fingerprint(target) == before)
+    print("PASS native signed failed-probe rollback", channel, flush=True)
 
 
 def preview_busy(package, cli, target):
@@ -155,7 +182,7 @@ def preview_busy(package, cli, target):
                 except tx.BusyError:
                     break
                 time.sleep(0.1)
-            busy = subprocess.run(cli, capture_output=True, timeout=60)
+            busy = invoke_installer(cli)
             require(busy.returncode == 1 and b"Target busy." in busy.stderr)
             require(proc.poll() is None and fingerprint(target) == before)
         finally:
@@ -173,8 +200,10 @@ def upgrade(root, package, target, stable, other, data):
     untouched = fingerprint(other)
     saved = fingerprint(data)
     require(before in manifest["old"])
+    negative_cases(cli, package, before, data, saved)
     if not stable:
         preview_busy(package, cli, target)
+    native_rollback(root, package, channel, target, cli, before)
     with patch.object(tx, "probe", side_effect=RuntimeError("injected")):
         try:
             tx.install(target, package, manifest, channel)
@@ -185,12 +214,12 @@ def upgrade(root, package, target, stable, other, data):
     require(fingerprint(target) == before and fingerprint(data) == saved)
     backup = tx.backup_path(target.with_name("."+target.name+".gpui-012"))
     # First use the regular user path from an intact installation.
-    require(subprocess.check_output(cli, timeout=200).strip() == b"installed")
+    require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
     require(fingerprint(backup) == before and fingerprint(target) == manifest["new"])
     # Recreate the interruption gap while retaining the authentic original.
     tx.replace(target, backup.with_name("first-install"))
     for expected in (b"installed", b"already installed"):
-        require(subprocess.check_output(cli, timeout=200).strip() == expected)
+        require(invoke_installer(cli, success=True).stdout.strip() == expected)
     require(fingerprint(target) == manifest["new"] and fingerprint(backup) == before)
     require(fingerprint(other) == untouched and fingerprint(data) == saved)
     print("PASS", channel, target.parent.name, "rollback, interrupted rename, install, repeat, coexistence", flush=True)
@@ -213,7 +242,7 @@ def launch(root, stable, number, cli):
                     require(proc.poll() is None and time.monotonic() < deadline)
                     time.sleep(0.2)
                 before = fingerprint(stable)
-                busy = subprocess.run(cli, capture_output=True, timeout=40)
+                busy = invoke_installer(cli)
                 require(busy.returncode == 1 and b"Target busy." in busy.stderr)
                 require(proc.poll() is None and fingerprint(stable) == before)
                 print("PASS live stable busy rejection", number, flush=True)
@@ -254,7 +283,7 @@ def main(root):
     cli = upgrade(root, package, stable, True, previews[-1], data)
     launch(root, stable, 1, cli)
     saved = fingerprint(data)
-    require(subprocess.check_output(cli, timeout=200).strip() == b"already installed")
+    require(invoke_installer(cli, success=True).stdout.strip() == b"already installed")
     require(saved == fingerprint(data))
     launch(root, stable, 2, cli)
     print("PASS legacy migration warning and read-only history", flush=True)
@@ -272,7 +301,7 @@ def main(root):
     tx.replace(backup, stable)
     require(fingerprint(stable) in json.loads((package / "stable/direct.json").read_bytes())["old"])
     initial = fingerprint(data)
-    require(subprocess.check_output(cli, timeout=200).strip() == b"installed")
+    require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
     require(fingerprint(data) == initial)
     launch(root, stable, 3, cli)
     launch(root, stable, 4, cli)
