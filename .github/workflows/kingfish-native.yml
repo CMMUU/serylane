@@ -20,6 +20,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:
+      PYTHONUTF8: '1'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -47,7 +48,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev xdg-utils libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
             libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libasound2-dev \
-            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11
+            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11 squashfs-tools
       - name: Prepare runner
         run: |
           rustup toolchain install 1.100.0 --profile minimal --no-self-update

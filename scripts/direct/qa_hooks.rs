@@ -1,6 +1,7 @@
 // Copied into the temporary runner source tree only.
 #[tauri::command]
 fn qa_pass() -> u32 {
+    std::fs::write(std::env::var_os("QA_STARTED").unwrap(), b"ipc").unwrap();
     std::env::var("QA_PASS").unwrap().parse().unwrap()
 }
 

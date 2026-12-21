@@ -169,8 +169,15 @@ def upgrade(root, package, target, stable, other, data):
 def launch(root, stable, number):
     frame = root / f"frame-{number}"
     result = root / f"result-{number}"
-    env = dict(os.environ, QA_FRAME=str(frame), QA_RESULT=str(result), QA_PASS=str(number))
-    proc = subprocess.run(command(stable, True), env=env, capture_output=True, timeout=120)
+    env = dict(os.environ, QA_FRAME=str(frame), QA_RESULT=str(result), QA_PASS=str(number),
+               QA_STARTED=str(root / f"pass-{number}"))
+    try:
+        proc = subprocess.run(command(stable, True), env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        print("App timeout", number, "GPUI frame", frame.exists(), "IPC started",
+              (root / f"pass-{number}").exists(), "finish received", result.exists(), flush=True)
+        raise
     stage = result.read_text() if result.exists() else "missing"
     print("App restart", number, "exit", proc.returncode, "GPUI frame", frame.exists(),
           "WebView result", stage if stage in "0123456" else "missing", flush=True)

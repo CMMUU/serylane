@@ -4,17 +4,17 @@ from install import ROOT, require
 
 
 def patch(path, original, replacement):
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     require(text.count(original) == 1)
-    path.write_text(text.replace(original, replacement))
+    path.write_text(text.replace(original, replacement), encoding="utf-8")
 
 
 def instrument(root):
     here = Path(__file__).parent
     lib = root / "src-tauri/src/lib.rs"
     patch(lib, "tauri::generate_handler![", "tauri::generate_handler![qa_pass, qa_finish,")
-    with lib.open("a") as target:
-        target.write("\n" + (here / "qa_hooks.rs").read_text())
+    with lib.open("a", encoding="utf-8") as target:
+        target.write("\n" + (here / "qa_hooks.rs").read_text(encoding="utf-8"))
     patch(root / "index.html", "</body>", '<script type="module" src="/src/qa_webview.js"></script></body>')
     (root / "src/qa_webview.js").write_bytes((here / "qa_webview.js").read_bytes())
     patch(root / "src-gpui/src/dashboard.rs", """if task.await.is_err() {

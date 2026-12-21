@@ -1,6 +1,7 @@
 // Included only in a disposable instrumented runner build.
+import { invoke } from "@tauri-apps/api/core";
+
 (async () => {
-  const invoke = window.__TAURI__.core.invoke;
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let stage = 1;
   try {

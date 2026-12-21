@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from install import OS, PREVIEW, ROOT, require
 from prepare import prepare
+from appimage import finalize
 
 
 def build(output, stable, preview):
@@ -36,6 +37,7 @@ def build(output, stable, preview):
         subprocess.run(["npm", "run", "tauri", "build", "--", "--bundles", "appimage",
                         "--config", json.dumps(config)], env=env, cwd=ROOT, check=True)
         image, = (release / "bundle/appimage").glob("Serylane_*.AppImage")
+        finalize(image, dashboard, digest)
         prepare("stable", output / "stable", image, stable)
     finally:
         companion.unlink(missing_ok=True)
