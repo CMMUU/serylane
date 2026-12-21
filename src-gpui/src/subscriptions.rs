@@ -35,6 +35,17 @@ pub struct Sample {
     status_card: FixtureCard,
 }
 
+#[cfg_attr(feature = "subscription-owned-readback", allow(dead_code))]
+impl Sample {
+    pub fn remaining(&self) -> Option<(u32, u32)> {
+        let (used, total) = self.used.split_once(" GB / ")?;
+        let total = total.strip_suffix(" GB")?.parse::<u32>().ok()?;
+        if total == 0 {
+            return None;
+        }
+        Some((total.checked_sub(used.parse().ok()?)?, total))
+    }
+}
 pub const FIXTURES: [Sample; 3] = [
     Sample {
         id: FIXTURE_A,
@@ -148,7 +159,7 @@ fn status_lines(notes: (String, String), palette: &Palette) -> impl IntoElement 
 struct DisplayCells {
     key: String,
     name: String,
-    used: &'static str,
+    used: String,
     expiry: &'static str,
     nodes: &'static str,
     origin: &'static str,
@@ -159,19 +170,14 @@ struct DisplayCells {
 }
 
 fn list_shell(palette: &Palette, compact: bool) -> gpui::Div {
-    let labels = ["名称", "流量用量", "到期日", "节点", "来源", "状态"];
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .rounded(px(14.))
-        .border_1()
-        .border_color(rgb(palette.line))
-        .bg(rgb(palette.panel));
+    let labels = ["名称", "剩余流量", "节点", "到期日", "状态"];
+    let mut list = div().flex().flex_col().flex_shrink_0();
     if !compact {
         list = list.child(
             div()
                 .flex()
-                .px_4()
+                .pl(px(34.))
+                .text_sm()
                 .py_2()
                 .text_color(rgb(palette.muted))
                 .children(labels.into_iter().map(|label| div().flex_1().child(label))),
@@ -196,11 +202,8 @@ fn render_row(
         .role(role)
         .aria_label(sample.accessible_name)
         .flex()
-        .px_4()
-        .py_3()
-        .border_t_1()
-        .border_color(rgb(palette.line))
-        .when(sample.active, |row| row.bg(rgb(palette.soft)));
+        .text_sm()
+        .py_3();
     if compact {
         let nodes = if sample.nodes == "—" {
             "节点未展示".into()
@@ -211,7 +214,7 @@ fn render_row(
             .flex_col()
             .gap_1()
             .child(div().text_color(rgb(palette.accent)).child(sample.name))
-            .child(format!("{} · {nodes} · {state}", sample.used))
+            .child(format!("剩余 {} · {nodes} · {state}", sample.used))
             .child(
                 div()
                     .text_color(rgb(palette.muted))
@@ -229,18 +232,22 @@ fn render_row(
                 palette.muted
             }))
             .child(state);
-        #[cfg(feature = "subscription-status-fixture")]
-        let state_cell = state_cell
-            .min_w_0()
+        let columns = div()
             .flex()
-            .flex_col()
-            .child(status_lines(sample.notes, palette));
-        row.child(div().flex_1().child(sample.name))
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(sample.name),
+            )
             .child(div().flex_1().child(sample.used))
-            .child(div().flex_1().child(sample.expiry))
             .child(div().flex_1().child(sample.nodes))
-            .child(div().flex_1().child(sample.origin))
-            .child(state_cell)
+            .child(div().flex_1().child(sample.expiry))
+            .child(state_cell);
+        let row = row.flex_col().child(columns);
+        #[cfg(feature = "subscription-status-fixture")]
+        let row = row.child(status_lines(sample.notes, palette));
+        row
     }
 }
 
@@ -258,8 +265,10 @@ fn render_order_row(
         compact,
         DisplayCells {
             key: format!("fixture-order-{}", sample.id),
-            name: model.name_text().into_owned(),
-            used: sample.used,
+            name: sample.name.into(),
+            used: sample
+                .remaining()
+                .map_or("未提供".into(), |(r, _)| format!("{r} GB")),
             expiry: sample.expiry,
             nodes: sample.nodes,
             origin: sample.origin,
@@ -280,17 +289,14 @@ fn take_visible_reveal(order: &FixtureOrder, rows: &[OrderRow<'_>]) -> Option<us
 }
 
 #[cfg(not(feature = "subscription-owned-readback"))]
-pub fn page(palette: &Palette, compact: bool, order: &FixtureOrder) -> gpui::Div {
-    order_page(palette, compact, order, &FIXTURES)
-}
-
-#[cfg(not(feature = "subscription-owned-readback"))]
-fn order_page(
+pub fn page(
     palette: &Palette,
     compact: bool,
-    order: &FixtureOrder,
-    samples: &[Sample],
-) -> gpui::Div {
+    view: &super::Preview,
+    cx: &mut gpui::Context<super::Preview>,
+) -> impl IntoElement {
+    let order = &view.order;
+    let samples = &FIXTURES;
     let rows = order_rows(order, samples).collect::<Vec<_>>();
     let scroll = order.rows_scroll();
     if let Some(index) = take_visible_reveal(order, &rows) {
@@ -303,28 +309,44 @@ fn order_page(
         .flex()
         .flex_col()
         .min_h(px(0.))
-        .max_h(px(300.))
+        .max_h(px(if compact { 150. } else { 300. }))
         .overflow_y_scroll()
         .track_scroll(scroll)
-        .children(
-            rows.into_iter()
-                .map(|row| render_order_row(palette, compact, row)),
-        );
-    list_shell(palette, compact).child(viewport).child(
-        div().px_4().py_2().text_sm().text_color(rgb(palette.muted)).child(format!(
-            "聚焦排序对象后，PageUp / PageDown 每次选择 {ORDER_PAGE_STEP} 项；Home / End 跳到可排序行首尾。"
-        )),
-    )
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            let key = (row.sample.id != FIXTURE_LOCAL).then_some(row.sample.id);
+            let selected = row.order_selected;
+            let name = row.sample.name.to_owned();
+            let element = render_order_row(palette, compact, row);
+            super::subscription_drag::wrap(
+                name,
+                element,
+                key,
+                index,
+                selected,
+                palette,
+                view.drag.as_ref(),
+                cx,
+            )
+        }));
+    list_shell(palette,compact)
+        .id("fixture-profile-order").role(Role::Group).track_focus(&view.order_focus)
+        .aria_label("合成订阅展示排序").aria_keyshortcuts("ArrowUp ArrowDown Shift+ArrowUp Shift+ArrowDown")
+        .focus_visible(|s|s.border_1().border_color(rgb(palette.accent)))
+        .child(viewport)
+        .child(div().pt_2().text_sm().text_color(rgb(palette.muted)).child(format!(
+            "排序选中  {}    ·    拖动手柄排序，Esc 取消    ·    ↑ ↓ 选择，Shift + ↑ ↓ 移动    ·    每页 {ORDER_PAGE_STEP} 项",fixture_name(order.selected()))))
+        .when(!order.notice().is_empty(),|el|el.child(order.notice()))
 }
 
 #[cfg(feature = "subscription-owned-readback")]
 pub(super) fn owned_page(
     palette: &Palette,
     compact: bool,
-    source: &refresh_interaction::Interaction,
-    focus: &gpui::FocusHandle,
+    view: &super::Preview,
     cx: &mut gpui::Context<super::Preview>,
 ) -> impl IntoElement {
+    let source = &view.owned_readback;
+    let focus = &view.order_focus;
     let display = source.view();
     let current = display
         .selected
@@ -333,25 +355,23 @@ pub(super) fn owned_page(
         || String::from("隔离订阅列表，未选中查看行"),
         |row| format!("隔离订阅列表，查看选中：{}", row.name),
     );
-    let mut list = list_shell(palette, compact)
+    let list = list_shell(palette, compact)
         .id("owned-subscription-rows")
         .role(Role::Group)
-        .aria_label(label)
-        .aria_keyshortcuts("ArrowUp ArrowDown")
+        .aria_label(label.clone())
+        .aria_keyshortcuts("ArrowUp ArrowDown Shift+ArrowUp Shift+ArrowDown")
         .track_focus(focus)
-        .focus_visible(|style| style.border_color(rgb(palette.accent)))
-        .child(
-            div()
-                .id("owned-subscription-status")
-                .role(Role::Status)
-                .aria_label(display.page.message)
-                .px_4()
-                .py_2()
-                .text_color(rgb(palette.muted))
-                .child(display.page.message),
-        );
+        .focus_visible(|style| style.border_color(rgb(palette.accent)));
+    let mut viewport = div()
+        .id("owned-row-scroll")
+        .flex()
+        .flex_col()
+        .max_h(px(if compact { 196. } else { 280. }))
+        .overflow_y_scroll()
+        .track_scroll(&view.owned_scroll);
     for (index, row) in display.page.rows.into_iter().enumerate() {
         let target = source.browse_target(index);
+        let name = row.name.clone();
         let element = render_owned_row(
             palette,
             compact,
@@ -368,9 +388,24 @@ pub(super) fn owned_page(
                 }
             }))
         });
-        list = list.child(element);
+        viewport = viewport.child(super::subscription_drag::wrap(
+            name,
+            element,
+            target.map(|t| t.widget_key()),
+            index,
+            display.selected == Some(index),
+            palette,
+            view.drag.as_ref(),
+            cx,
+        ));
     }
-    list
+    list.child(viewport)
+        .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
+        .child(
+            div().text_sm().text_color(rgb(palette.muted)).child(
+                "点击查看 · 拖动手柄排序，Esc 取消 · Shift + ↑ ↓ 移动 · 刷新成功后恢复读回顺序",
+            ),
+        )
 }
 
 #[cfg(feature = "subscription-owned-readback")]
@@ -387,7 +422,7 @@ fn render_owned_row(
     let name = if selected {
         format!("{} · 查看选中", row.name)
     } else {
-        row.name
+        row.name.clone()
     };
     let state = if row.active { "已选用" } else { "未选用" };
     let accessible_name = format!("{name} · {state} · {} · {}", row.headline, row.detail);
@@ -396,8 +431,8 @@ fn render_owned_row(
         compact,
         DisplayCells {
             key,
-            name,
-            used: "未展示",
+            name: row.name,
+            used: "未展示".into(),
             expiry: "未展示",
             nodes: "—",
             origin: "隔离读回",
@@ -718,14 +753,10 @@ mod order_tests {
         assert_eq!(std::fs::read(path).unwrap(), committed);
 
         #[cfg(not(feature = "subscription-owned-readback"))]
-        for compact in [false, true] {
+        for _compact in [false, true] {
             order.apply(order_arrow_action("up", false).unwrap());
-            let _paint_tree = order_page(
-                &crate::theme::Theme::Light.colors(),
-                compact,
-                &order,
-                &fixtures,
-            );
+            let rows = order_rows(&order, &fixtures).collect::<Vec<_>>();
+            let _ = take_visible_reveal(&order, &rows);
             assert_eq!(
                 reveal(&order),
                 None,
@@ -839,7 +870,7 @@ mod order_tests {
 /// describes the existing fixture source, never an actual connection.
 pub(super) struct WorkbenchSummary {
     source: &'static str,
-    active: Option<String>,
+    pub(super) active: Option<String>,
     selection_label: &'static str,
     selected: Option<String>,
 }

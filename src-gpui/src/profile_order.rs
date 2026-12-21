@@ -191,7 +191,9 @@ impl FixtureOrder {
     }
 
     fn move_selected(&mut self, delta: isize) {
-        let Some(store) = &self.store else { return };
+        if self.store.is_none() {
+            return;
+        }
         let Some((expected_visible_ids, anchor_id)) = self.adjacent(delta) else {
             if matches!(delta, -1 | 1) {
                 // Supersede an earlier successful write, but do not hide an
@@ -204,10 +206,42 @@ impl FixtureOrder {
             }
             return;
         };
+        self.commit_move(self.selected, anchor_id, delta < 0, expected_visible_ids);
+    }
+
+    #[cfg(not(feature = "subscription-owned-readback"))]
+    pub fn drop_row(&mut self, id: Uuid, anchor: Uuid, before: bool) {
+        let visible = self.visible();
+        let Some(a) = visible.iter().position(|x| *x == id) else {
+            return;
+        };
+        let Some(b) = visible.iter().position(|x| *x == anchor) else {
+            return;
+        };
+        let slot = b + usize::from(!before);
+        if slot == a || slot == a + 1 {
+            return;
+        }
+        self.commit_move(id, anchor, before, visible);
+        self.pending_reveal.set(Some(id));
+    }
+
+    fn commit_move(
+        &mut self,
+        id: Uuid,
+        anchor_id: Uuid,
+        before: bool,
+        expected_visible_ids: Vec<Uuid>,
+    ) {
+        let Some(store) = &self.store else { return };
         let request = MoveRequest {
-            move_id: self.selected,
+            move_id: id,
             anchor_id,
-            placement: if delta < 0 { Placement::Before } else { Placement::After },
+            placement: if before {
+                Placement::Before
+            } else {
+                Placement::After
+            },
             group: Group::Remote,
             expected_visible_ids,
         };
@@ -281,6 +315,26 @@ fn marked_session_root(parent: &Path, session: &str) -> io::Result<PathBuf> {
 mod tests {
     use super::*;
     use serylane_profile_order::ORDER_FILE;
+
+    #[cfg(not(feature = "subscription-owned-readback"))]
+    #[test]
+    fn repeated_drops_keep_sort_target_active_and_local_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let mut order = FixtureOrder::from_root(root.path(), None);
+        order.apply(OrderAction::Select(1));
+        for _ in 0..3 {
+            order.drop_row(FIXTURE_A, FIXTURE_B, false);
+            assert_eq!(order.ids(), &[FIXTURE_B, FIXTURE_A, FIXTURE_LOCAL]);
+            order.drop_row(FIXTURE_LOCAL, FIXTURE_B, true);
+            order.drop_row(FIXTURE_A, FIXTURE_B, false);
+            assert_eq!(order.ids(), &[FIXTURE_B, FIXTURE_A, FIXTURE_LOCAL]);
+            assert_eq!(order.selected(), FIXTURE_B);
+            order.drop_row(FIXTURE_A, FIXTURE_B, true);
+            assert_eq!(order.ids(), &[FIXTURE_A, FIXTURE_B, FIXTURE_LOCAL]);
+            assert_eq!(order.selected(), FIXTURE_B);
+            assert!(super::super::subscriptions::FIXTURES[0].active);
+        }
+    }
 
     #[test]
     fn named_fixture_session_reopens_order_without_changing_active_fixture_identity() {

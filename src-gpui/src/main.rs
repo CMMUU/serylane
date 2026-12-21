@@ -15,6 +15,8 @@ mod settings_adapter_tests;
 mod settings_page;
 #[cfg(test)]
 mod settings_page_tests;
+mod subscription_drag;
+mod subscription_landscape;
 mod subscriptions;
 mod theme;
 
@@ -26,7 +28,7 @@ use gpui::{
 use std::{cell::Cell, rc::Rc};
 
 #[cfg(not(feature = "subscription-owned-readback"))]
-use profile_order::{FixtureOrder, OrderAction};
+use profile_order::FixtureOrder;
 use serylane_appearance_projection::{Scheme, ThemeMode};
 #[cfg(feature = "fixture-backup")]
 use serylane_backup_preview_display as backup_preview;
@@ -37,6 +39,13 @@ use subscriptions::refresh_interaction::Interaction;
 use fixture_routes::{SETTINGS_PAGE, shows_configuration_fixture};
 
 struct Preview {
+    motion: subscription_landscape::Motion,
+    drag: Option<subscription_drag::Drag>,
+    edge_pending: bool,
+    #[cfg(feature = "subscription-owned-readback")]
+    owned_scroll: ScrollHandle,
+    _visibility: Subscription,
+    _activation: Subscription,
     sidebar_focus: FocusHandle,
     sidebar_viewport: SidebarViewport,
     #[cfg(feature = "fixture-display")]
@@ -99,6 +108,8 @@ impl Preview {
     }
 
     fn select_page(&mut self, index: usize) {
+        self.drag = None;
+        self.motion.pause();
         self.selected = index;
         if index == SETTINGS_PAGE {
             self.theme_override = None;
@@ -521,6 +532,14 @@ impl Preview {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            if event.keystroke.key == "escape" {
+                self.drag = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         let modifiers = event.keystroke.modifiers;
         if (Modifiers {
             shift: false,
@@ -531,17 +550,23 @@ impl Preview {
             return;
         }
         #[cfg(feature = "subscription-owned-readback")]
-        if self.selected == navigation::SUBSCRIPTIONS
-            && self.order_focus.is_focused(window)
-            && !modifiers.shift
-        {
+        if self.selected == navigation::SUBSCRIPTIONS && self.order_focus.is_focused(window) {
             let delta = match event.keystroke.key.as_str() {
                 "up" => Some(-1),
                 "down" => Some(1),
                 _ => None,
             };
             if let Some(delta) = delta {
-                if !event.is_held && self.owned_readback.step(delta) {
+                if !event.is_held
+                    && (if modifiers.shift {
+                        self.owned_readback.move_selected(delta)
+                    } else {
+                        self.owned_readback.step(delta)
+                    })
+                {
+                    if let Some(index) = self.owned_readback.selected_index() {
+                        self.owned_scroll.scroll_to_item(index);
+                    }
                     cx.notify();
                 }
                 window.prevent_default();
@@ -664,6 +689,7 @@ impl Preview {
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |view, _, cx| {
                 if view.owned_readback.finish(next).is_ok() {
+                    view.drag = None;
                     cx.notify();
                 }
             });
@@ -691,73 +717,6 @@ impl Preview {
             .cursor_pointer()
             .on_click(cx.listener(|view, _, window, cx| view.isolated_refresh(window, cx)))
             .child("刷新隔离订阅 · 不联网")
-    }
-
-    #[cfg(not(feature = "subscription-owned-readback"))]
-    fn order_controls(&self, palette: &theme::Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let button = |id, label, action, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .px_2()
-                .py_1()
-                .rounded(px(7.))
-                .bg(rgb(palette.soft))
-                .text_color(rgb(palette.accent))
-                .cursor_pointer()
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.order_focus.focus(window, cx);
-                    view.order.apply(action);
-                    cx.notify();
-                }))
-                .child(label)
-        };
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(button(
-                "order-select-prev",
-                "选择上一项",
-                OrderAction::Select(-1),
-                cx,
-            ))
-            .child(button(
-                "order-select-next",
-                "选择下一项",
-                OrderAction::Select(1),
-                cx,
-            ))
-            .child(button("order-move-up", "上移", OrderAction::Move(-1), cx))
-            .child(button("order-move-down", "下移", OrderAction::Move(1), cx));
-        let target = subscriptions::fixture_name(self.order.selected());
-        div()
-            .id("fixture-profile-order")
-            .track_focus(&self.order_focus)
-            .role(Role::Group)
-            .aria_label(format!("合成订阅展示排序，排序对象：{target}"))
-            .aria_keyshortcuts("ArrowUp ArrowDown Shift+ArrowUp Shift+ArrowDown")
-            .border_1()
-            .border_color(rgb(palette.line))
-            .focus_visible(|style| style.border_color(rgb(palette.accent)))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded(px(10.))
-            .bg(rgb(palette.panel))
-            .child(format!("排序对象：{target}"))
-            .child(buttons)
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child("此处只重排示例。方向键选择，Shift + 方向键移动；不切换当前配置。"),
-            )
-            .when(!self.order.notice().is_empty(), |row| {
-                row.child(self.order.notice())
-            })
     }
 }
 
@@ -1057,6 +1016,15 @@ impl Render for Preview {
             .theme_override
             .map(|mode| self.settings.temporary_palette(mode))
             .unwrap_or_else(|| self.settings.palette());
+        let mut p = p;
+        if self.selected == navigation::SUBSCRIPTIONS {
+            let dark = p.text > 0x808080;
+            p.bg = if dark { 0x101012 } else { 0xffffff };
+            p.panel = if dark { 0x17171b } else { 0xf7f8fd };
+            p.soft = if dark { 0x28283c } else { 0xeeeeff };
+            p.accent = if dark { 0xa5a4ff } else { 0x5145de };
+            p.line = if dark { 0x33333d } else { 0xdfe2ef };
+        }
         let compact = navigation::compact(f32::from(window.viewport_size().width));
         let sidebar = sidebar_region()
             .flex()
@@ -1104,6 +1072,10 @@ impl Render for Preview {
                     .child(label)
             }))
         }));
+        #[cfg(feature = "subscription-owned-readback")]
+        let caption = self.owned_readback.message();
+        #[cfg(not(feature = "subscription-owned-readback"))]
+        let caption = "GPUI 预览 · 合成数据";
         let panel = div()
             .id("current-page")
             .flex()
@@ -1114,12 +1086,23 @@ impl Render for Preview {
             .overflow_y_scroll()
             .gap_4()
             .p_5()
+            .when(
+                compact && self.selected == navigation::SUBSCRIPTIONS,
+                |el| el.gap_2().p_3(),
+            )
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_xl().child(navigation::PAGES[self.selected]))
+                    .child(
+                        div()
+                            .text_xl()
+                            .when(self.selected == navigation::SUBSCRIPTIONS, |el| {
+                                el.font_weight(gpui::FontWeight::BOLD)
+                            })
+                            .child(navigation::PAGES[self.selected]),
+                    )
                     .child(
                         div()
                             .id("theme-toggle")
@@ -1159,7 +1142,15 @@ impl Render for Preview {
                 div()
                     .text_sm()
                     .text_color(rgb(p.muted))
-                    .child("GPUI 预览 · 合成数据 · Tab 切换焦点；侧栏用方向键切换页面"),
+                    .id("page-caption")
+                    .when(self.selected == navigation::SUBSCRIPTIONS, |el| {
+                        el.role(Role::Status).aria_label(caption)
+                    })
+                    .child(if self.selected == navigation::SUBSCRIPTIONS {
+                        caption
+                    } else {
+                        "GPUI 预览 · 合成数据 · Tab 切换焦点；侧栏用方向键切换页面"
+                    }),
             );
         let config_visible = shows_configuration_fixture(self.selected);
         #[cfg(feature = "fixture-display")]
@@ -1181,6 +1172,26 @@ impl Render for Preview {
         });
         div()
             .id("serylane-preview")
+            .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::drag_end))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|v, _, _, cx| {
+                    if v.drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .when(self.selected == navigation::SUBSCRIPTIONS, |el| {
+                let mut font = gpui::font("Plus Jakarta Sans");
+                font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
+                    "MiSans".into(),
+                    "Noto Sans CJK SC".into(),
+                    "PingFang SC".into(),
+                    "Microsoft YaHei".into(),
+                ]));
+                el.font(font)
+            })
             .tab_group()
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
@@ -1191,26 +1202,50 @@ impl Render for Preview {
             .child(if self.selected == OVERVIEW_PAGE {
                 panel.child(self.overview_workspace(&p, compact, cx))
             } else if self.selected == navigation::SUBSCRIPTIONS {
-                let panel = panel.child(subscriptions::workbench_card(
-                    &p,
-                    compact,
-                    &self.subscription_workbench(),
-                ));
-                #[cfg(not(feature = "subscription-owned-readback"))]
-                let panel = panel
-                    .child(self.order_controls(&p, cx))
-                    .child(subscriptions::page(&p, compact, &self.order));
                 #[cfg(feature = "subscription-owned-readback")]
-                let panel =
-                    panel
-                        .child(self.refresh_control(&p, cx))
-                        .child(subscriptions::owned_page(
-                            &p,
-                            compact,
-                            &self.owned_readback,
-                            &self.order_focus,
-                            cx,
-                        ));
+                let count = self.owned_readback.row_count();
+                #[cfg(not(feature = "subscription-owned-readback"))]
+                let count = self.order.ids().len();
+                let header = div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(format!("全部订阅  {count}")),
+                    );
+                #[cfg(feature = "subscription-owned-readback")]
+                let header = header.child(self.refresh_control(&p, cx));
+                let panel = panel
+                    .child(subscription_landscape::card(self, &p, compact, window, cx))
+                    .child(header.when(!cx.reduce_motion(), |el| {
+                        el.child(
+                            div()
+                                .id("pause-landscape")
+                                .role(Role::Button)
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(rgb(p.muted))
+                                .child(if self.motion.stopped {
+                                    "开启动效"
+                                } else {
+                                    "减少动效"
+                                })
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.motion.stopped = !view.motion.stopped;
+                                    view.motion.pause();
+                                    cx.notify();
+                                })),
+                        )
+                    }));
+
+                #[cfg(not(feature = "subscription-owned-readback"))]
+                let panel = panel.child(subscriptions::page(&p, compact, self, cx));
+                #[cfg(feature = "subscription-owned-readback")]
+                let panel = panel.child(subscriptions::owned_page(&p, compact, self, cx));
                 panel
             } else if self.selected == SETTINGS_PAGE {
                 let panel = panel.child(self.settings_controls(&p, cx));
@@ -1248,6 +1283,7 @@ impl Render for Preview {
                     )
                 })
             })
+            .when_some(self.drag.as_ref(), |el, d| el.child(d.ghost(&p)))
     }
 }
 
@@ -1457,6 +1493,21 @@ fn open_preview(
                         }
                     });
                 Preview {
+                    motion: Default::default(),
+                    drag: None,
+                    edge_pending: false,
+                    #[cfg(feature = "subscription-owned-readback")]
+                    owned_scroll: ScrollHandle::new(),
+                    _visibility: cx.observe_window_visibility(window, |view, _, _, cx| {
+                        view.drag = None;
+                        view.motion.pause();
+                        cx.notify();
+                    }),
+                    _activation: cx.observe_window_activation(window, |view, _, cx| {
+                        view.drag = None;
+                        view.motion.pause();
+                        cx.notify();
+                    }),
                     sidebar_focus,
                     sidebar_viewport: SidebarViewport::default(),
                     #[cfg(feature = "fixture-display")]

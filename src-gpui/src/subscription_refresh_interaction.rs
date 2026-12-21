@@ -34,10 +34,10 @@ impl FixtureRow {
 
 /// Opaque in-window browse target for these two witnessed fixtures only.
 #[derive(Clone, Copy)]
-pub(super) struct BrowseTarget(FixtureRow);
+pub(crate) struct BrowseTarget(FixtureRow);
 
 impl BrowseTarget {
-    pub(super) fn widget_key(self) -> &'static str {
+    pub(crate) fn widget_key(self) -> &'static str {
         match self.0 {
             FixtureRow::FirstSeed => "owned-subscription-row-first",
             FixtureRow::SecondSeed => "owned-subscription-row-second",
@@ -93,6 +93,7 @@ pub(crate) struct Interaction {
     next: usize,
     selected: Option<usize>,
     fixture_rows: Option<[FixtureRow; 2]>,
+    reversed: bool,
 }
 
 pub(super) struct Display {
@@ -111,6 +112,7 @@ impl Interaction {
             session,
             next: 0,
             selected: Self::initial_selection(&page),
+            reversed: false,
             fixture_rows: seed.row_lineage(&page),
         }
     }
@@ -157,6 +159,7 @@ impl Interaction {
         let outcome = self.session.accept(result)?;
         if outcome == Outcome::Refreshed {
             let page = self.session.page_model();
+            self.reversed = false;
             self.fixture_rows = match payload {
                 Planned::Snapshot(snapshot) => snapshot.row_lineage(&page),
                 Planned::Unavailable => None,
@@ -170,7 +173,7 @@ impl Interaction {
         Ok(outcome)
     }
 
-    pub(super) fn browse_target(&self, index: usize) -> Option<BrowseTarget> {
+    pub(crate) fn browse_target(&self, index: usize) -> Option<BrowseTarget> {
         Some(BrowseTarget(*self.fixture_rows.as_ref()?.get(index)?))
     }
 
@@ -189,14 +192,45 @@ impl Interaction {
         true
     }
 
+    pub(crate) fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub(crate) fn message(&self) -> &'static str {
+        self.session.page_model().message
+    }
+
+    pub(crate) fn row_count(&self) -> usize {
+        self.session.page_model().rows.len()
+    }
+
     pub(crate) fn step(&mut self, delta: isize) -> bool {
         self.selected
             .and_then(|index| index.checked_add_signed(delta))
             .is_some_and(|next| self.select(next))
     }
 
+    // Only the two closed replay witnesses may exchange display positions.
+    // A successful new snapshot replaces this temporary projection.
+    pub(crate) fn swap_rows(&mut self) -> bool {
+        let Some(rows) = &mut self.fixture_rows else {
+            return false;
+        };
+        rows.swap(0, 1);
+        self.reversed = !self.reversed;
+        self.selected = self.selected.map(|i| 1 - i);
+        true
+    }
+
+    pub(crate) fn move_selected(&mut self, delta: isize) -> bool {
+        matches!((self.selected, delta), (Some(0), 1) | (Some(1), -1)) && self.swap_rows()
+    }
+
     pub(super) fn view(&self) -> Display {
         let mut page = self.session.page_model();
+        if self.reversed {
+            page.rows.reverse();
+        }
         // Only the separately witnessed, exact fixture pairing confers a
         // stable display alias. Anonymous SRB1 rows keep positional labels.
         if let Some(witnesses) = &self.fixture_rows
@@ -218,6 +252,28 @@ mod tests {
     use super::*;
     use gpui::Element;
     #[test]
+    fn temporary_sort_preserves_browse_and_active_witness_across_refresh() {
+        let mut view = Interaction::new();
+        view.select(0);
+        let target = view.browse_target(0).unwrap();
+        for _ in 0..3 {
+            assert!(view.swap_rows());
+            assert_eq!(view.browse_index(target), Some(1));
+            assert_eq!(view.view().selected, Some(1));
+            assert!(view.view().page.rows[0].active);
+            assert!(view.move_selected(-1));
+            assert_eq!(view.view().selected, Some(0));
+            assert!(!view.view().page.rows[0].active);
+        }
+        view.swap_rows();
+        let ticket = view.request().unwrap();
+        view.finish(ticket).unwrap();
+        assert_eq!(view.view().selected, view.browse_index(target));
+        assert_eq!(view.view().page.rows[0].name, "隔离订阅 2");
+        assert!(view.view().page.rows[0].active);
+    }
+
+    #[test]
     fn anonymous_srb1_rows_remain_positional_without_an_externally_witnessed_identity() {
         // Even identical bytes carry only display status, not a witness.
         // A replay's separately checked lineage is not serialized into SRB1.
@@ -228,13 +284,15 @@ mod tests {
         assert_eq!(plain.encode(), bytes);
         let owner = Owner::new();
         let session = ReadbackSession::seeded(owner.clone(), Ok(plain));
-        let anonymous = Interaction {
+        let mut anonymous = Interaction {
             owner,
             session,
             next: 0,
             selected: None,
+            reversed: false,
             fixture_rows: None,
         };
+        assert!(!anonymous.swap_rows());
         assert!(anonymous.browse_target(0).is_none());
         assert!(anonymous.browse_index(old_target).is_none());
         let shown = anonymous.view();
