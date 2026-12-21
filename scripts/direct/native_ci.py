@@ -156,7 +156,7 @@ def upgrade(root, package, target, stable, other, data):
         else:
             raise AssertionError("missing failure")
     require(fingerprint(target) == before and fingerprint(data) == saved)
-    backup = target.with_name("."+target.name+".gpui-012") / "previous"
+    backup = tx.backup_path(target.with_name("."+target.name+".gpui-012"))
     tx.replace(target, backup)
     for expected in (b"installed", b"already installed"):
         require(subprocess.check_output(cli, timeout=200).strip() == expected)

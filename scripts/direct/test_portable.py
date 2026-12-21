@@ -3,10 +3,25 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import os
+import stat
 import tempfile
 from unittest.mock import patch, Mock
 import zipfile
 import install as tx
+
+
+native_stat = Path.stat
+
+
+def windows_stat(path, *args, **kwargs):
+    # CPython on Windows derives execute bits from the extension, including
+    # after a same-volume rename. Preserve the other permission bits.
+    value = native_stat(path, *args, **kwargs)
+    if not stat.S_ISREG(value.st_mode):
+        return value
+    bits = 0o111 if path.suffix.lower() == ".exe" else 0
+    return os.stat_result(((value.st_mode & ~0o111) | bits, *value[1:]))
 
 
 def exercise(root, stable, tag):
@@ -71,7 +86,7 @@ def run():
 if __name__ == "__main__":
     if sys.argv[2] == "windows-model":
         with patch.object(tx, "OS", "windows"), patch.object(tx, "ARCH", "x86_64"), \
-                patch.dict(sys.modules, msvcrt=Mock()), patch.object(tx, "probe"), \
+                patch.object(Path, "stat", windows_stat), patch.dict(sys.modules, msvcrt=Mock()), patch.object(tx, "probe"), \
                 patch.object(tx.subprocess, "check_output", return_value=b'"System","4"'):
             run()
     else:

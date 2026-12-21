@@ -1,7 +1,11 @@
 // Copied into the temporary runner source tree only.
 #[tauri::command]
-fn qa_pass() -> u32 {
+async fn qa_pass(app: AppHandle) -> u32 {
     std::fs::write(std::env::var_os("QA_STARTED").unwrap(), b"ipc").unwrap();
+    let frame = std::path::PathBuf::from(std::env::var_os("QA_FRAME").unwrap());
+    if !frame.is_file() || !app.get_webview_window("main").unwrap().is_visible().unwrap() {
+        return 0;
+    }
     std::env::var("QA_PASS").unwrap().parse().unwrap()
 }
 

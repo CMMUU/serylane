@@ -893,7 +893,19 @@ fn state_for(document: &UserRulesDocument, context: &ActiveContext) -> AppResult
     let validation = validate_in_context(context, &document.rules)?;
     let mut state_warnings = validation.warnings;
     state_warnings.extend(validation.errors);
-    Ok(UserRulesState {
+    let targets = target_names(&base_document(context)?, context.active)
+        .into_iter()
+        .collect();
+    Ok(rule_view(document, context, targets, state_warnings))
+}
+
+fn rule_view(
+    document: &UserRulesDocument,
+    context: &ActiveContext,
+    targets: Vec<String>,
+    state_warnings: Vec<String>,
+) -> UserRulesState {
+    UserRulesState {
         revision: document.revision,
         rules: document.rules.clone(),
         history: document
@@ -905,20 +917,31 @@ fn state_for(document: &UserRulesDocument, context: &ActiveContext) -> AppResult
                 count: revision.rules.len(),
             })
             .collect(),
-        targets: target_names(&base_document(context)?, context.active)
-            .into_iter()
-            .collect(),
+        targets,
         warnings: state_warnings,
         routing_mode: context
             .active
             .then(|| context.routing_mode.as_mihomo_mode().to_string()),
-    })
+    }
+}
+
+fn read_state(document: &UserRulesDocument, context: &ActiveContext) -> AppResult<UserRulesState> {
+    // An unconfirmed legacy selection prevents generating a runtime config.
+    // Project only the saved document until the user confirms migration.
+    // Validation, saving and activation still go through the normal gate.
+    if context.settings.manual_outbound.is_some() {
+        document.validate_storage()?;
+        return Ok(rule_view(document, context, Vec::new(), vec![
+            "旧版固定出口待确认迁移。当前仅显示已保存的规则和历史，请在自选节点页确认选点方式后再应用。".into(),
+        ]));
+    }
+    state_for(document, context)
 }
 
 pub fn get(app: &AppHandle) -> AppResult<UserRulesState> {
     let storage = AppStorage::from_app(app)?;
     let document = storage.user_rules()?;
-    state_for(&document, &capture_context(app, &storage)?)
+    read_state(&document, &capture_context(app, &storage)?)
 }
 
 pub async fn validate(app: &AppHandle, rules: Vec<UserRule>) -> AppResult<UserRulesValidation> {
@@ -1309,6 +1332,34 @@ mod tests {
             running: false,
             fingerprint: "fixture".to_string(),
         }
+    }
+
+    #[test]
+    fn legacy_selection_preserves_readable_rules_and_history_but_blocks_activation() {
+        let mut ctx = context(true);
+        ctx.settings.manual_outbound = Some(crate::manual_outbound::ManualOutbound {
+            profile_id: Uuid::new_v4(),
+            node_name: "sample-a".into(),
+            identity: "test".into(),
+        });
+        let mut doc = UserRulesDocument::default();
+        doc.revision = 2;
+        doc.rules
+            .push(rule("sample", "DOMAIN,example.invalid,DIRECT"));
+        doc.history.push(UserRulesRevision {
+            id: "1".into(),
+            created_at: chrono::Utc::now(),
+            rules: doc.rules.clone(),
+        });
+        doc.validate_storage().unwrap();
+        assert!(effective_for(&ctx, &doc.rules).is_err());
+        let visible = read_state(&doc, &ctx).unwrap();
+        assert_eq!(visible.rules, doc.rules);
+        assert_eq!(visible.history.len(), 1);
+        assert_eq!(visible.history[0].id, "1");
+        assert!(visible.targets.is_empty() && !visible.warnings.is_empty());
+        assert!(state_for(&doc, &ctx).is_err());
+        assert!(ctx.settings.manual_outbound.is_some());
     }
 
     struct Fixture {

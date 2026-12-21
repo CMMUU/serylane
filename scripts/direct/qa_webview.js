@@ -5,7 +5,13 @@ import { invoke } from "@tauri-apps/api/core";
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let stage = 1;
   try {
-    const pass = await invoke("qa_pass");
+    // Hidden WebViews can load before the GPUI window draws its first frame.
+    let pass = 0;
+    for (let i = 0; i < 200 && !pass; i++) {
+      pass = await invoke("qa_pass");
+      if (!pass) await wait(200);
+    }
+    if (pass !== 1 && pass !== 2) throw Error();
     const expected = pass === 1 ? "dark" : "light";
     for (let i = 0; i < 180 && !document.querySelector("#overview-go-subscriptions"); i++) await wait(200);
     document.querySelector("#overview-go-subscriptions").click();
@@ -19,6 +25,9 @@ import { invoke } from "@tauri-apps/api/core";
     const rules = await invoke("get_user_rules");
     if (rules.rules[0].rule !== "DOMAIN,example.invalid,DIRECT" ||
         !rules.rules[0].enabled || rules.history.length !== 1) throw Error();
+    const selection = await invoke("get_manual_outbound");
+    if (!selection.legacySelection || selection.activeProfileId !== current.profile.id ||
+        rules.targets.length !== 0 || !rules.warnings.length) throw Error();
     stage = 4;
     const row = () => document.querySelector('[data-subscription-id="' + sub.profile.id + '"][aria-current="true"]');
     for (let i = 0; i < 200 && (!row()?.getClientRects().length || document.hidden); i++) await wait(200);

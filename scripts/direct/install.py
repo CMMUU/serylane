@@ -123,6 +123,12 @@ def replace(src, dst):
                 os.close(fd)
 
 
+def backup_path(work):
+    # Windows derives execute bits from the filename. Keep .exe on the
+    # renamed backup so we can check identical bytes AND mode after rename.
+    return work / ("previous.exe" if OS == "windows" else "previous")
+
+
 def install(target, package, manifest, channel):
     stable = channel == "stable"
     require([OS, ARCH, channel, "0.1.2"] == manifest["identity"])
@@ -136,7 +142,7 @@ def install(target, package, manifest, channel):
     else:
         require(target.suffix == ".AppImage" if stable else target.name == PREVIEW)
     work = target.with_name("." + target.name + ".gpui-012")
-    backup = work / "previous"
+    backup = backup_path(work)
     old, new = manifest["old"], manifest["new"]
     require(new not in old)
     with lock(work):
