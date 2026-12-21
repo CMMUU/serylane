@@ -2,6 +2,17 @@
 
 基线为 gpui-preview-0.1.1 的 fce217c9，正式宿主版本保留 0.7.54。仅用于隔离验证。未发布、未接入自动更新。候选不可直接用于真实安装。
 
+## 随包安装入口（待签名发行）
+
+正式分发前，构建方用受信仓库在含有 direct.json、签名 direct.json.sig 和对应候选的目录执行 `python3 scripts/direct/bundle.py PACKAGE`，再对整个分发包做可信签名。用户从已验证来源取得完整包，在解压目录选择一个命令。无需复制程序文件或迁移配置。Python 3.9+ 与 Node 22 仍是运行依赖，Windows 可用 python 代替 python3。
+
+```sh
+python3 Install.pyz stable "原正式应用完整路径"
+python3 Install.pyz preview "原预览应用完整路径"
+```
+
+Mac 指向 .app，Windows 指向原 exe，Linux 正式版指向原 AppImage，预览指向解压出的程序。安装器和验签程序本身必须来自受信分发包。测试包使用临时公钥，仅供隔离 CI 使用。本分支不发布安装包。
+
 ## 选择目标
 
 同一套 GPUI 编译产物支持两个入口。必须明确指定 stable 或 preview 和完整目标路径。安装器不扫描配置，不上传文件，不猜测应覆盖哪个实例。

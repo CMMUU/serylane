@@ -3,7 +3,8 @@
 async fn qa_pass(app: AppHandle) -> u32 {
     std::fs::write(std::env::var_os("QA_STARTED").unwrap(), b"ipc").unwrap();
     let frame = std::path::PathBuf::from(std::env::var_os("QA_FRAME").unwrap());
-    if !frame.is_file() || !app.get_webview_window("main").unwrap().is_visible().unwrap() {
+    if !std::path::PathBuf::from(std::env::var_os("QA_CONTINUE").unwrap()).exists()
+        || !frame.is_file() || !app.get_webview_window("main").unwrap().is_visible().unwrap() {
         return 0;
     }
     std::env::var("QA_PASS").unwrap().parse().unwrap()
@@ -15,9 +16,15 @@ fn qa_finish(app: AppHandle, mut stage: u32) {
         let store = AppStorage::from_app(&app).unwrap();
         let id = store.state().unwrap().active_profile_id.unwrap();
         let settings = store.settings().unwrap();
+        let legacy = std::env::var("QA_PASS").unwrap().parse::<u32>().unwrap() <= 2;
+        let selection_ok = if legacy {
+            settings.manual_outbound.is_some_and(|m| m.profile_id == id && m.node_name == "node")
+        } else {
+            settings.manual_outbound.is_none()
+        };
         if !app.get_webview_window("main").unwrap().is_visible().unwrap()
             || settings.theme != "light"
-            || !settings.manual_outbound.is_some_and(|m| m.profile_id == id && m.node_name == "node")
+            || !selection_ok
             || store.openai_manual_node(id).unwrap().as_deref() != Some("node")
             || !store.load_revision_effective(id, store.state().unwrap().active_revision_id.unwrap()).unwrap().contains("MATCH,QA")
         {

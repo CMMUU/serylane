@@ -11,8 +11,8 @@ import { invoke } from "@tauri-apps/api/core";
       pass = await invoke("qa_pass");
       if (!pass) await wait(200);
     }
-    if (pass !== 1 && pass !== 2) throw Error();
-    const expected = pass === 1 ? "dark" : "light";
+    if (![1, 2, 3, 4].includes(pass)) throw Error();
+    const expected = pass % 2 === 1 ? "dark" : "light";
     for (let i = 0; i < 180 && !document.querySelector("#overview-go-subscriptions"); i++) await wait(200);
     document.querySelector("#overview-go-subscriptions").click();
     stage = 2;
@@ -26,8 +26,14 @@ import { invoke } from "@tauri-apps/api/core";
     if (rules.rules[0].rule !== "DOMAIN,example.invalid,DIRECT" ||
         !rules.rules[0].enabled || rules.history.length !== 1) throw Error();
     const selection = await invoke("get_manual_outbound");
-    if (!selection.legacySelection || selection.activeProfileId !== current.profile.id ||
-        rules.targets.length !== 0 || !rules.warnings.length) throw Error();
+    if (selection.activeProfileId !== current.profile.id) throw Error();
+    if (pass <= 2) {
+      if (!selection.legacySelection || rules.targets.length !== 0 || !rules.warnings.length) throw Error();
+    } else {
+      if (selection.legacySelection || !rules.targets.includes("QA") || !rules.targets.includes("node")) throw Error();
+      const checked = await invoke("validate_user_rules", {rules: rules.rules});
+      if (!checked.valid || checked.errors.length || checked.normalizedRules[0].rule !== rules.rules[0].rule) throw Error();
+    }
     stage = 4;
     const row = () => document.querySelector('[data-subscription-id="' + sub.profile.id + '"][aria-current="true"]');
     for (let i = 0; i < 200 && (!row()?.getClientRects().length || document.hidden); i++) await wait(200);
@@ -36,7 +42,7 @@ import { invoke } from "@tauri-apps/api/core";
     stage = 5;
     const settings = await invoke("get_settings");
     if (settings.theme !== expected || settings.autoCheckUpdates) throw Error();
-    if (pass === 1) {
+    if (pass % 2 === 1) {
       const saved = await invoke("update_settings", {settings: {...settings, theme: "light"}});
       if (saved.theme !== "light") throw Error();
     }

@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from bundle import bundle
 import zipfile
 from unittest.mock import patch
 
@@ -126,17 +128,40 @@ def signed_cli(root, package, channel, target):
     # Isolated test public key in the installer copy only. App updater trust remains unchanged.
     tool = root / ("tool-"+channel)
     if not tool.exists():
-        scripts = tool / "scripts"
-        (scripts / "direct").mkdir(parents=True)
-        shutil.copy2(HERE / "install.py", scripts / "direct")
-        shutil.copy2(ROOT / "scripts/verify-update-signature.mjs", scripts)
+        tool.mkdir()
         signed = json.loads(subprocess.check_output(["node", ROOT / "scripts/sign-update-fixture.mjs",
                                                       package / "direct.json"]))
         (tool / "src-tauri").mkdir()
         (tool / "src-tauri/tauri.conf.json").write_text(json.dumps(
             {"plugins": {"updater": {"pubkey": signed["pubkey"]}}}))
         (package / "direct.json.sig").write_text(signed["signature"])
-    return [sys.executable, tool / "scripts/direct/install.py", channel, target, package]
+        bundle(package, tool)
+    return [sys.executable, package / "Install.pyz", channel, target]
+
+
+def preview_busy(package, cli, target):
+    # Hold the real GPUI executable on its input pipe before any rendering.
+    binary = package / target_payload(False)
+    before = fingerprint(target)
+    with subprocess.Popen([*command(binary, False), "--serylane-dashboard"],
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as proc:
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                require(proc.poll() is None and time.monotonic() < deadline)
+                try:
+                    tx.idle(False)
+                except tx.BusyError:
+                    break
+                time.sleep(0.1)
+            busy = subprocess.run(cli, capture_output=True, timeout=60)
+            require(busy.returncode == 1 and b"Target busy." in busy.stderr)
+            require(proc.poll() is None and fingerprint(target) == before)
+        finally:
+            proc.stdin.close()
+        require(proc.wait(timeout=15) == 2)
+    print("PASS preview process busy rejection", flush=True)
 
 
 def upgrade(root, package, target, stable, other, data):
@@ -148,6 +173,8 @@ def upgrade(root, package, target, stable, other, data):
     untouched = fingerprint(other)
     saved = fingerprint(data)
     require(before in manifest["old"])
+    if not stable:
+        preview_busy(package, cli, target)
     with patch.object(tx, "probe", side_effect=RuntimeError("injected")):
         try:
             tx.install(target, package, manifest, channel)
@@ -157,7 +184,11 @@ def upgrade(root, package, target, stable, other, data):
             raise AssertionError("missing failure")
     require(fingerprint(target) == before and fingerprint(data) == saved)
     backup = tx.backup_path(target.with_name("."+target.name+".gpui-012"))
-    tx.replace(target, backup)
+    # First use the regular user path from an intact installation.
+    require(subprocess.check_output(cli, timeout=200).strip() == b"installed")
+    require(fingerprint(backup) == before and fingerprint(target) == manifest["new"])
+    # Recreate the interruption gap while retaining the authentic original.
+    tx.replace(target, backup.with_name("first-install"))
     for expected in (b"installed", b"already installed"):
         require(subprocess.check_output(cli, timeout=200).strip() == expected)
     require(fingerprint(target) == manifest["new"] and fingerprint(backup) == before)
@@ -166,14 +197,31 @@ def upgrade(root, package, target, stable, other, data):
     return cli
 
 
-def launch(root, stable, number):
+def launch(root, stable, number, cli):
     frame = root / f"frame-{number}"
     result = root / f"result-{number}"
     env = dict(os.environ, QA_FRAME=str(frame), QA_RESULT=str(result), QA_PASS=str(number),
                QA_STARTED=str(root / f"pass-{number}"))
+    release = root / f"continue-{number}"
+    env["QA_CONTINUE"] = str(release)
     try:
-        proc = subprocess.run(command(stable, True), env=env, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=120)
+        with subprocess.Popen(command(stable, True), env=env, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as proc:
+            try:
+                deadline = time.monotonic() + 90
+                while not Path(env["QA_STARTED"]).exists():
+                    require(proc.poll() is None and time.monotonic() < deadline)
+                    time.sleep(0.2)
+                before = fingerprint(stable)
+                busy = subprocess.run(cli, capture_output=True, timeout=40)
+                require(busy.returncode == 1 and b"Target busy." in busy.stderr)
+                require(proc.poll() is None and fingerprint(stable) == before)
+                print("PASS live stable busy rejection", number, flush=True)
+                release.touch()
+                proc.wait(timeout=120)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
     except subprocess.TimeoutExpired:
         print("App timeout", number, "GPUI frame", frame.exists(), "IPC started",
               (root / f"pass-{number}").exists(), "finish received", result.exists(), flush=True)
@@ -204,11 +252,31 @@ def main(root):
         upgrade(root, package, binary, False, stable, data)
         smoke(binary)
     cli = upgrade(root, package, stable, True, previews[-1], data)
-    launch(root, stable, 1)
+    launch(root, stable, 1, cli)
     saved = fingerprint(data)
     require(subprocess.check_output(cli, timeout=200).strip() == b"already installed")
     require(saved == fingerprint(data))
-    launch(root, stable, 2)
+    launch(root, stable, 2, cli)
+    print("PASS legacy migration warning and read-only history", flush=True)
+    # Keep the tested legacy fixture untouched. Stage an independent normal
+    # profile in the disposable runner before a fresh old-to-new transaction.
+    data.rename(data.with_name("kingfish-legacy-" + root.name))
+    shutil.copytree(root / "seed", data)
+    settings = data / "settings.json"
+    values = json.loads(settings.read_bytes())
+    require(values["manualOutbound"] is not None)
+    values["manualOutbound"] = None
+    settings.write_text(json.dumps(values), encoding="utf-8")
+    backup = tx.backup_path(stable.with_name("." + stable.name + ".gpui-012"))
+    tx.replace(stable, backup.with_name("legacy-tested"))
+    tx.replace(backup, stable)
+    require(fingerprint(stable) in json.loads((package / "stable/direct.json").read_bytes())["old"])
+    initial = fingerprint(data)
+    require(subprocess.check_output(cli, timeout=200).strip() == b"installed")
+    require(fingerprint(data) == initial)
+    launch(root, stable, 3, cli)
+    launch(root, stable, 4, cli)
+    print("PASS ordinary profile native rule validation and two application launches", flush=True)
     print("PASS installed GPUI + management WebView, active subscription, node, history, rules, settings write/restart", flush=True)
 
 

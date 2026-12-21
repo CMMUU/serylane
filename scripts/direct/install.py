@@ -50,6 +50,10 @@ def fingerprint(path):
     return [total, digest.hexdigest()]
 
 
+class BusyError(ValueError):
+    pass
+
+
 def idle(stable):
     # Inspect names only. Never stop the other channel or collect command lines.
     if OS == "windows":
@@ -69,11 +73,12 @@ def idle(stable):
     require(names)
     for name in names:
         if stable:
-            require(name not in {STABLE, "mihomo"}
-                    and not name.startswith(("mihomo-tun-help", "serylane-login-"))
-                    and not name.startswith("serylane-dash"))
+            busy = name in {STABLE, "mihomo"} or name.startswith(
+                ("mihomo-tun-help", "serylane-login-", "serylane-dash"))
         else:
-            require(not name.startswith(PREVIEW[:15]))
+            busy = name.startswith(PREVIEW[:15])
+        if busy:
+            raise BusyError()
 
 
 @contextlib.contextmanager
@@ -154,6 +159,7 @@ def install(target, package, manifest, channel):
                 replace(backup, target)
         current = fingerprint(target)
         if current == new:
+            idle(stable)
             try:
                 probe(target, stable)
             except Exception:
@@ -224,15 +230,22 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         frozen = Path(tmp) / "direct.json"
         frozen.write_bytes(raw)
-        subprocess.run(["node", ROOT / "scripts/verify-update-signature.mjs",
+        verified = subprocess.run(["node", (ROOT / "scripts/verify-update-signature.mjs").resolve(),
                         ROOT / "src-tauri/tauri.conf.json", frozen, path.with_suffix(".json.sig")],
                        check=True, capture_output=True, timeout=30)
+        require(verified.stdout.strip() == b"Updater signature verified")
     print(install(args.target, args.package, json.loads(raw), args.channel))
 
 
-if __name__ == "__main__":
+def run():
     try:
         main()
+    except BusyError:
+        sys.exit("Target busy. Close the selected application and its services before retrying.")
     except Exception as exc:
         sys.exit("Installation stopped. Check signature, target, permissions and running services. "
                  + type(exc).__name__)
+
+
+if __name__ == "__main__":
+    run()

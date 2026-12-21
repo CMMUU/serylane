@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from bundle import bundle
 from install import ROOT, target_payload, fingerprint, require
 
 
@@ -28,10 +29,10 @@ def main(source):
         signed = json.loads(subprocess.check_output(["node", ROOT / "scripts/sign-update-fixture.mjs", manifest]))
         config.write_text(json.dumps(dict(plugins=dict(updater=dict(pubkey=signed["pubkey"])))))
         (package / "direct.json.sig").write_text(signed["signature"])
-        command = [sys.executable, scripts / "direct/install.py", "preview", dest, package]
+        command = [sys.executable, bundle(package, root), "preview", dest]
         original = manifest.read_bytes()
         manifest.write_bytes(original + b" ")
-        require(subprocess.run(command, capture_output=True).returncode == 1)
+        require(subprocess.run(command).returncode == 1)
         require(fingerprint(dest) in json.loads(original)["old"])
         manifest.write_bytes(original)
         subprocess.run(command, check=True)
