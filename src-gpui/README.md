@@ -2,6 +2,15 @@
 
 隔离的界面样例，使用 Rust 1.100.0 与 GPUI 0.3.0。仅处理内存样例及临时测试数据。订阅、配置、排序、备份、热键、核心元数据和更新界面均不代表真实业务能力。不连接正式配置、代理、MCP 或更新清单。预览包只供测试，独立标识为 com.cmmuu.serylane.gpui.preview，更新渠道为手动获取预览包。
 
+## 0.1.1 发行说明
+
+进入订阅页，按 T 切换深浅主题，查看分层山峦动效，也可手动暂停。订阅名改为纯文字。拖动行内手柄调整顺序，按 Esc 取消，也可用 Shift + ↑ / ↓ 移动。排序不会改变当前选用的订阅。
+
+- 下载的便携包采用全特性构建。仅两个身份已确认的隔离样例可互换显示位置。刷新成功后以新快照顺序为准，失败保留当前顺序，退出即丢弃。缺失的用量、节点和时间信息显示为未知。
+- 从源码运行默认构建时，A、B 可排序，离线样例固定在末尾。顺序写入临时样例目录，正常退出时清理。显式设置有效的 SERYLANE_GPUI_FIXTURE_ORDER_SESSION 可在同一临时目录重开命名样例会话。两种构建都不会写入正式配置。
+
+## 本地构建与隔离验证
+
 在 src-gpui 运行下列命令。Python 3 脚本从 target/release 生成 QA ZIP 和 SHA-256，macOS 仅做临时签名。禁止将此工件作为已签名发行包。
 
 ```sh
@@ -31,7 +40,7 @@ python3 preview.py visible
 
 ```sh
 node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json SHA256SUMS SHA256SUMS.sig
-file=serylane-gpui-preview-0.1.0-linux-x86_64.zip
+file=serylane-gpui-preview-0.1.1-linux-x86_64.zip
 node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json "$file" "$file.sig"
 ```
 

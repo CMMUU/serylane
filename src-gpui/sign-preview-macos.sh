@@ -11,7 +11,7 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-archives=(target/preview/serylane-gpui-preview-0.1.0-darwin-*.zip)
+archives=(target/preview/serylane-gpui-preview-0.1.1-darwin-*.zip)
 [[ ${#archives[@]} == 1 && -f ${archives[0]} ]]
 archive=${archives[0]}
 (cd target/preview && shasum -a 256 -c ./*.zip.sha256)

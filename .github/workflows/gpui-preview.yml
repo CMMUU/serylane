@@ -136,7 +136,7 @@ jobs:
         run: |
           cd packages
           for suffix in darwin-arm64 darwin-x86_64 win32-AMD64 win32-ARM64 linux-aarch64 linux-x86_64; do
-            test -s "serylane-gpui-preview-0.1.0-$suffix.zip"
+            test -s "serylane-gpui-preview-0.1.1-$suffix.zip"
           done
           test "$(find . -type f | wc -l)" -eq 12
           sed -i 's/\r$//' ./*.zip.sha256
