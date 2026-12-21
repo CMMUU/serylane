@@ -1069,7 +1069,7 @@ impl Render for Preview {
             .p_3()
             .w(px(if compact { 118. } else { 196. }))
             .bg(rgb(p.panel))
-            .child(div().flex_shrink_0().px_2().py_3().text_lg().child("Serylane"));
+            .child(div().flex_shrink_0().px_2().py_3().text_lg().child("Serylane Preview"));
         let sidebar = sidebar.children(SIDEBAR_SECTIONS.into_iter().map(|(id, label, indices)| {
             let measurement = SidebarViewport {
                 scroll: self.sidebar_viewport.scroll.clone(),
@@ -1284,141 +1284,211 @@ fn window_appearance_variants_map_to_the_two_follow_system_schemes() {
     }
 }
 
+fn open_failed(cx: &App, error: impl std::fmt::Display) {
+    eprintln!("serylane-gpui: window failed: {error:#}");
+    cx.quit();
+}
+
+// Exercise the real window's event dispatch, without injecting system input.
+fn smoke(handle: gpui::WindowHandle<Preview>, cx: &mut App) {
+    let window = gpui::AnyWindowHandle::from(handle);
+    cx.spawn(async move |cx| {
+        let delay = std::time::Duration::from_millis(800);
+        for key in ["down", "t"] {
+            cx.background_executor().timer(delay).await;
+            window
+                .update(cx, |root, window, cx| {
+                    let preview = root.downcast::<Preview>().ok().unwrap();
+                    assert!(!preview.read(cx).first_frame);
+                    assert!(window.viewport_size().width > px(0.));
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                    // An occluded window may receive no OS frame callbacks.
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    eprintln!("serylane-gpui: frame after {key}");
+                })
+                .unwrap();
+        }
+        cx.background_executor().timer(delay).await;
+        window
+            .update(cx, |root, window, cx| {
+                let preview = root.downcast::<Preview>().ok().unwrap();
+                let view = preview.read(cx);
+                assert_eq!(
+                    view.selected,
+                    navigation::step(navigation::SUBSCRIPTIONS, 1)
+                );
+                assert!(view.theme_override.is_some());
+                eprintln!("serylane-gpui: navigation and theme passed");
+                window.remove_window();
+            })
+            .unwrap();
+    })
+    .detach();
+}
+
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
+        let mode = std::env::args_os().nth(1);
+        let check = mode.as_deref() == Some("--smoke".as_ref());
         let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
-        if let Err(err) = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                let sidebar_focus = cx.focus_handle().tab_index(0).tab_stop(true);
-                let theme_focus = cx.focus_handle().tab_index(1).tab_stop(true);
-                #[cfg(feature = "fixture-display")]
-                let rules_focus = std::array::from_fn(|index| {
-                    cx.focus_handle()
-                        .tab_index(2 + index as isize)
-                        .tab_stop(true)
-                });
-                #[cfg(feature = "fixture-display")]
-                let configuration_focus = cx.focus_handle().tab_index(2).tab_stop(true);
-                #[cfg(feature = "fixture-display")]
-                let configuration_filter_focus = std::array::from_fn(|index| {
-                    cx.focus_handle()
-                        .tab_index(3 + index as isize)
-                        .tab_stop(true)
-                });
-                #[cfg(not(feature = "subscription-owned-readback"))]
-                let order_focus = cx.focus_handle().tab_index(2).tab_stop(true);
-                #[cfg(feature = "subscription-owned-readback")]
-                let refresh_focus = cx.focus_handle().tab_index(2).tab_stop(true);
-                #[cfg(feature = "subscription-owned-readback")]
-                let order_focus = cx.focus_handle().tab_index(3).tab_stop(true);
-                let settings_focus = std::array::from_fn(|index| {
-                    cx.focus_handle()
-                        .tab_index(3 + index as isize)
-                        .tab_stop(true)
-                });
-                #[cfg(feature = "fixture-backup")]
-                let backup_focus = std::array::from_fn(|index| {
-                    cx.focus_handle()
-                        .tab_index(3 + BUTTONS.len() as isize + index as isize)
-                        .tab_stop(true)
-                });
-                #[cfg(feature = "fixture-app-update")]
-                let app_update_focus = {
-                    let start = 3 + BUTTONS.len() as isize;
-                    #[cfg(feature = "fixture-backup")]
-                    let start = start + backup_preview::BUTTONS.len() as isize;
-                    std::array::from_fn(|index| {
-                        cx.focus_handle()
-                            .tab_index(start + index as isize)
-                            .tab_stop(true)
-                    })
-                };
-                #[cfg(feature = "fixture-core-metadata")]
-                let core_metadata_focus = {
-                    let start = 3 + BUTTONS.len() as isize;
-                    #[cfg(feature = "fixture-backup")]
-                    let start = start + backup_preview::BUTTONS.len() as isize;
-                    #[cfg(feature = "fixture-app-update")]
-                    let start = start + app_update_preview::Scenario::ALL.len() as isize;
-                    std::array::from_fn(|index| {
-                        cx.focus_handle()
-                            .tab_index(start + index as isize)
-                            .tab_stop(true)
-                    })
-                };
-                sidebar_focus.focus(window, cx);
-                cx.new(|cx: &mut Context<Preview>| {
-                    let settings =
-                        FixtureSettings::for_window_scheme(window_scheme(window.appearance()));
-                    let appearance_subscription =
-                        cx.observe_window_appearance(window, |view, window, cx| {
-                            if view
-                                .settings
-                                .observe_window_scheme(window_scheme(window.appearance()))
-                                && view.visible_theme() == ThemeMode::System
-                            {
-                                cx.notify();
-                            }
-                        });
-                    Preview {
-                        sidebar_focus,
-                        sidebar_viewport: SidebarViewport::default(),
-                        #[cfg(feature = "fixture-display")]
-                        rules: rules_preview::RulesPreview::default(),
-                        #[cfg(feature = "fixture-display")]
-                        rules_focus,
-                        theme_focus,
-                        order_focus,
-                        #[cfg(feature = "fixture-display")]
-                        configuration_focus,
-                        #[cfg(feature = "fixture-display")]
-                        configuration_scroll: ScrollHandle::new(),
-                        #[cfg(feature = "fixture-display")]
-                        configuration_filter_focus,
-                        #[cfg(feature = "fixture-display")]
-                        configuration_filter: config_preview::ChangeFilter::default(),
-                        #[cfg(feature = "fixture-display")]
-                        configuration_report: config_preview::page(
-                            &config_preview::review_fixture(config_preview::FixtureCase::Ready),
-                        ),
-                        #[cfg(not(feature = "subscription-owned-readback"))]
-                        order: FixtureOrder::preview_session(),
-                        #[cfg(feature = "subscription-owned-readback")]
-                        owned_readback: Interaction::new(),
-                        #[cfg(feature = "subscription-owned-readback")]
-                        refresh_focus,
-                        selected: navigation::SUBSCRIPTIONS,
-                        settings_focus,
-                        settings,
-                        _appearance_subscription: appearance_subscription,
-                        #[cfg(feature = "fixture-backup")]
-                        backup: backup_preview::BackupPreview::default(),
-                        #[cfg(feature = "fixture-backup")]
-                        backup_focus,
-                        #[cfg(feature = "fixture-app-update")]
-                        app_update_scenario: app_update_preview::Scenario::default(),
-                        #[cfg(feature = "fixture-app-update")]
-                        app_update_focus,
-                        #[cfg(feature = "fixture-core-metadata")]
-                        core_metadata: core_metadata_preview::CorePreview::default(),
-                        #[cfg(feature = "fixture-core-metadata")]
-                        core_metadata_focus,
-                        theme_override: None,
-                        first_frame: true,
-                    }
-                })
-            },
-        ) {
-            eprintln!("serylane-gpui: {err:#}");
-            cx.quit();
-            return;
-        }
-        cx.activate(true);
+        let opening = if mode.as_deref() == Some("--simulate-open-error".as_ref()) {
+            gpui::Task::ready(Err(std::io::Error::other("injected").into()))
+        } else {
+            open_preview(cx, bounds)
+        };
+        cx.spawn(async move |cx| {
+            let result = opening.await;
+            cx.update(|cx| match result {
+                Ok(handle) if check => {
+                    #[cfg(target_os = "linux")]
+                    eprintln!("serylane-gpui: compositor {}", cx.compositor_name());
+                    smoke(handle, cx);
+                }
+                Ok(_) => cx.activate(true),
+                Err(error) => open_failed(cx, error),
+            });
+        })
+        .detach();
     });
+}
+
+fn open_preview(
+    cx: &mut App,
+    bounds: Bounds<Pixels>,
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<Preview>>> {
+    cx.open_window(
+        WindowOptions {
+            app_id: Some("com.cmmuu.serylane.gpui.preview".into()),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Serylane GPUI Preview".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        |window, cx| {
+            let sidebar_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+            let theme_focus = cx.focus_handle().tab_index(1).tab_stop(true);
+            #[cfg(feature = "fixture-display")]
+            let rules_focus = std::array::from_fn(|index| {
+                cx.focus_handle()
+                    .tab_index(2 + index as isize)
+                    .tab_stop(true)
+            });
+            #[cfg(feature = "fixture-display")]
+            let configuration_focus = cx.focus_handle().tab_index(2).tab_stop(true);
+            #[cfg(feature = "fixture-display")]
+            let configuration_filter_focus = std::array::from_fn(|index| {
+                cx.focus_handle()
+                    .tab_index(3 + index as isize)
+                    .tab_stop(true)
+            });
+            #[cfg(not(feature = "subscription-owned-readback"))]
+            let order_focus = cx.focus_handle().tab_index(2).tab_stop(true);
+            #[cfg(feature = "subscription-owned-readback")]
+            let refresh_focus = cx.focus_handle().tab_index(2).tab_stop(true);
+            #[cfg(feature = "subscription-owned-readback")]
+            let order_focus = cx.focus_handle().tab_index(3).tab_stop(true);
+            let settings_focus = std::array::from_fn(|index| {
+                cx.focus_handle()
+                    .tab_index(3 + index as isize)
+                    .tab_stop(true)
+            });
+            #[cfg(feature = "fixture-backup")]
+            let backup_focus = std::array::from_fn(|index| {
+                cx.focus_handle()
+                    .tab_index(3 + BUTTONS.len() as isize + index as isize)
+                    .tab_stop(true)
+            });
+            #[cfg(feature = "fixture-app-update")]
+            let app_update_focus = {
+                let start = 3 + BUTTONS.len() as isize;
+                #[cfg(feature = "fixture-backup")]
+                let start = start + backup_preview::BUTTONS.len() as isize;
+                std::array::from_fn(|index| {
+                    cx.focus_handle()
+                        .tab_index(start + index as isize)
+                        .tab_stop(true)
+                })
+            };
+            #[cfg(feature = "fixture-core-metadata")]
+            let core_metadata_focus = {
+                let start = 3 + BUTTONS.len() as isize;
+                #[cfg(feature = "fixture-backup")]
+                let start = start + backup_preview::BUTTONS.len() as isize;
+                #[cfg(feature = "fixture-app-update")]
+                let start = start + app_update_preview::Scenario::ALL.len() as isize;
+                std::array::from_fn(|index| {
+                    cx.focus_handle()
+                        .tab_index(start + index as isize)
+                        .tab_stop(true)
+                })
+            };
+            sidebar_focus.focus(window, cx);
+            cx.new(|cx: &mut Context<Preview>| {
+                let settings =
+                    FixtureSettings::for_window_scheme(window_scheme(window.appearance()));
+                let appearance_subscription =
+                    cx.observe_window_appearance(window, |view, window, cx| {
+                        if view
+                            .settings
+                            .observe_window_scheme(window_scheme(window.appearance()))
+                            && view.visible_theme() == ThemeMode::System
+                        {
+                            cx.notify();
+                        }
+                    });
+                Preview {
+                    sidebar_focus,
+                    sidebar_viewport: SidebarViewport::default(),
+                    #[cfg(feature = "fixture-display")]
+                    rules: rules_preview::RulesPreview::default(),
+                    #[cfg(feature = "fixture-display")]
+                    rules_focus,
+                    theme_focus,
+                    order_focus,
+                    #[cfg(feature = "fixture-display")]
+                    configuration_focus,
+                    #[cfg(feature = "fixture-display")]
+                    configuration_scroll: ScrollHandle::new(),
+                    #[cfg(feature = "fixture-display")]
+                    configuration_filter_focus,
+                    #[cfg(feature = "fixture-display")]
+                    configuration_filter: config_preview::ChangeFilter::default(),
+                    #[cfg(feature = "fixture-display")]
+                    configuration_report: config_preview::page(
+                        &config_preview::review_fixture(config_preview::FixtureCase::Ready),
+                    ),
+                    #[cfg(not(feature = "subscription-owned-readback"))]
+                    order: FixtureOrder::preview_session(),
+                    #[cfg(feature = "subscription-owned-readback")]
+                    owned_readback: Interaction::new(),
+                    #[cfg(feature = "subscription-owned-readback")]
+                    refresh_focus,
+                    selected: navigation::SUBSCRIPTIONS,
+                    settings_focus,
+                    settings,
+                    _appearance_subscription: appearance_subscription,
+                    #[cfg(feature = "fixture-backup")]
+                    backup: backup_preview::BackupPreview::default(),
+                    #[cfg(feature = "fixture-backup")]
+                    backup_focus,
+                    #[cfg(feature = "fixture-app-update")]
+                    app_update_scenario: app_update_preview::Scenario::default(),
+                    #[cfg(feature = "fixture-app-update")]
+                    app_update_focus,
+                    #[cfg(feature = "fixture-core-metadata")]
+                    core_metadata: core_metadata_preview::CorePreview::default(),
+                    #[cfg(feature = "fixture-core-metadata")]
+                    core_metadata_focus,
+                    theme_override: None,
+                    first_frame: true,
+                }
+            })
+        },
+    )
 }
 
 const OVERVIEW_PAGE: usize = 0;

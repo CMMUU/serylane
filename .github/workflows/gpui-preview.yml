@@ -1,0 +1,71 @@
+name: GPUI preview native QA
+on:
+  push:
+    branches: [codex/gpui-preview-030]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-2025, windows-11-arm, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: src-gpui
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - name: Native environment
+        run: |
+          git rev-parse HEAD
+          uname -a
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustc -Vv
+          python --version
+      - name: Linux display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
+            libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 \
+            libssl-dev libasound2-dev libudev-dev libclang-dev fonts-noto-cjk xvfb xauth weston
+      - run: cargo test --locked
+      - run: cargo test --all-features --locked
+      - run: cargo build --all-features --locked
+      - run: python preview.py package
+      - name: Packaged application
+        if: runner.os != 'Linux'
+        run: python preview.py smoke
+      - name: X11
+        id: x11
+        if: runner.os == 'Linux'
+        run: env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 xvfb-run -a python preview.py smoke
+      - name: Wayland
+        if: always() && runner.os == 'Linux' && steps.x11.outcome != 'skipped'
+        run: |
+          unset DISPLAY
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR WAYLAND_DISPLAY=gpui-qa XDG_SESSION_TYPE=wayland
+          weston --backend=headless-backend.so --socket=gpui-qa --idle-time=0 --width=1440 --height=900 &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          for _ in {1..50}; do
+            if test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"; then break; fi
+            sleep .2
+          done
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          python preview.py smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QA-only-${{ matrix.os }}-${{ github.sha }}
+          path: src-gpui/target/preview/
+          if-no-files-found: error
+          retention-days: 7
