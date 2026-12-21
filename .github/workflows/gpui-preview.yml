@@ -66,7 +66,7 @@ jobs:
 
   notarize:
     needs: native
-    if: github.repository == 'CMMUU/serylane' && github.actor == 'CMMUU' && github.event.before == '53a3c37f152a7943dd95fef8f7f804e72205d631'
+    if: github.repository == 'CMMUU/serylane' && github.actor == 'CMMUU' && github.event.before == '3d8a0b440677349ed5c9ba6ff5f5d4599b7e4254'
     strategy:
       fail-fast: false
       matrix:
