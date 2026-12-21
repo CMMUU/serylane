@@ -1,6 +1,9 @@
 //! Read-only identity probe for native installation acceptance. It exits before
 //! Tauri, login helpers, user storage, single-instance handling or proxy startup.
 pub fn update_probe() -> bool {
+    if crate::gpui_host::probe() {
+        return true;
+    }
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() != 2 || args[1] != "--serylane-update-probe" {
         return false;

@@ -4474,7 +4474,7 @@ dependencies = [
 
 [[package]]
 name = "serylane-gpui-preview"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gpui",
  "gpui_platform",

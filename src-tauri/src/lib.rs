@@ -3,6 +3,7 @@ mod app_log;
 mod app_update;
 mod appearance;
 mod binary_probe;
+mod gpui_host;
 mod capabilities;
 mod config;
 mod connection_feedback;
@@ -2058,7 +2059,9 @@ pub fn run() {
             app.state::<session_resume::SessionResumeManager>()
                 .bootstrap(app.handle(), &settings, &persistent);
             // The native window starts hidden to avoid a visible flash at login.
-            if startup::show_initial_window(&settings, &std::env::args().collect::<Vec<_>>()) {
+            if startup::show_initial_window(&settings, &std::env::args().collect::<Vec<_>>())
+                && !gpui_host::open(app.handle().clone(), storage.clone())
+            {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
                     #[cfg(target_os = "macos")]

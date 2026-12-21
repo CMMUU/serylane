@@ -1,0 +1,66 @@
+name: Kingfish native overlay QA
+on:
+  push:
+    branches: [qa/kingfish-native-012]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        installer: [default]
+        include:
+          - os: windows-2025
+            installer: msi
+          - os: windows-11-arm
+            installer: msi
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      QA_INSTALLER: ${{ matrix.installer }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev xdg-utils libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
+            libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libasound2-dev \
+            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11
+      - name: Prepare runner
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
+          rustc -Vv
+          npm ci
+          npm run core:prepare
+          git rev-parse HEAD
+      - name: Native installation and GUI restart
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" python scripts/direct/native_ci.py
+          else
+            python scripts/direct/native_ci.py
+          fi

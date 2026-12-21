@@ -1,0 +1,24 @@
+// Copied into the temporary runner source tree only.
+#[tauri::command]
+fn qa_pass() -> u32 {
+    std::env::var("QA_PASS").unwrap().parse().unwrap()
+}
+
+#[tauri::command]
+fn qa_finish(app: AppHandle, mut stage: u32) {
+    if stage == 0 {
+        let store = AppStorage::from_app(&app).unwrap();
+        let id = store.state().unwrap().active_profile_id.unwrap();
+        let settings = store.settings().unwrap();
+        if !app.get_webview_window("main").unwrap().is_visible().unwrap()
+            || settings.theme != "light"
+            || !settings.manual_outbound.is_some_and(|m| m.profile_id == id && m.node_name == "node")
+            || store.openai_manual_node(id).unwrap().as_deref() != Some("node")
+            || !store.load_revision_effective(id, store.state().unwrap().active_revision_id.unwrap()).unwrap().contains("MATCH,QA")
+        {
+            stage = 6;
+        }
+    }
+    std::fs::write(std::env::var_os("QA_RESULT").unwrap(), stage.to_string()).unwrap();
+    app.exit(stage as i32);
+}

@@ -1,0 +1,211 @@
+"""Verified old installers -> actual instrumented builds. Disposable GitHub runners only."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from unittest.mock import patch
+
+import build_portable
+import install as tx
+from install import ARCH, OS, ROOT, require, fingerprint, target_payload
+from instrument import instrument
+import qa_mac
+
+HERE = Path(__file__).resolve().parent
+STABLE = "v0.7.54"
+PREVIEWS = ["gpui-preview-0.1.0", "gpui-preview-0.1.1"]
+ARM = ARCH == "aarch64"
+
+
+def runner():
+    require(os.environ.get("GITHUB_ACTIONS") == "true" and
+            os.environ.get("GITHUB_REPOSITORY") == "CMMUU/serylane" and
+            os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
+            os.environ.get("GITHUB_REF") == "refs/heads/qa/kingfish-native-012")
+    require(ARCH in ("aarch64", "x86_64"))
+    require(os.environ["RUNNER_ARCH"] == ("ARM64" if ARM else "X64"))
+
+
+def data_directory():
+    if OS == "windows":
+        base = Path(os.environ["APPDATA"])
+    elif OS == "macos":
+        base = Path.home() / "Library/Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    return base / "com.cmmuu.mihomodesktop"
+
+
+def fetch(root, tag, name):
+    known = json.loads((HERE / "baselines.json").read_bytes())[name]
+    base = root / tag
+    base.mkdir()
+    for suffix in ("", ".sig"):
+        url = f"https://github.com/CMMUU/serylane/releases/download/{tag}/{name}{suffix}"
+        subprocess.run(["curl", "-fsSL", "--retry", "4", "--max-time", "300", "--proto", "=https",
+                        "-o", base / (name+suffix), url], check=True)
+    asset = base / name
+    require(asset.stat().st_size == known["size"] and
+            "sha256:"+hashlib.sha256(asset.read_bytes()).hexdigest() == known["digest"])
+    subprocess.run(["node", ROOT / "scripts/verify-update-signature.mjs",
+                    ROOT / "src-tauri/tauri.conf.json", asset, str(asset)+".sig"], check=True)
+    (root / (tag+".json")).write_text(json.dumps({"assets": [dict(known, name=name)]}))
+    print("Verified", name, flush=True)
+    return asset
+
+
+def old_packages(root):
+    suffix = {"windows": "win32-ARM64" if ARM else "win32-AMD64",
+              "linux": f"linux-{ARCH}", "macos": "darwin-arm64" if ARM else "darwin-x86_64"}[OS]
+    win = "arm64" if ARM else "x64"
+    stable_suffix = {"windows": win + ("_en-US.msi" if os.environ["QA_INSTALLER"] == "msi" else "-setup.exe"),
+                     "linux": "aarch64.AppImage" if ARM else "amd64.AppImage",
+                     "macos": "aarch64.app.tar.gz" if ARM else "x64.app.tar.gz"}[OS]
+    old = fetch(root, STABLE, "Serylane_0.7.54_"+stable_suffix)
+    previews = []
+    for tag in PREVIEWS:
+        archive = fetch(root, tag, f"serylane-{tag}-{suffix}.zip")
+        if OS != "macos":
+            binary = archive.parent / target_payload(False)
+            with zipfile.ZipFile(archive) as src:
+                binary.write_bytes(src.read(binary.name))
+            binary.chmod(0o755)
+            previews.append(binary)
+    if OS == "windows":
+        dest = root / "installed"
+        if old.suffix == ".msi":
+            cmd = ["msiexec.exe", "/i", old, "/qn", "/norestart", f"INSTALLDIR={dest}"]
+        else:
+            # NSIS requires the unquoted absolute destination at the end.
+            cmd = f'"{old}" /S /D={dest}'
+        require(subprocess.run(cmd, timeout=240).returncode in (0, 3010))
+        old = dest / "serylane.exe"
+        require(old.is_file())
+    elif OS == "linux":
+        old.chmod(0o755)
+    return old, previews
+
+
+def candidate(root, old, previews):
+    instrument(ROOT)
+    if OS != "macos":
+        package = root / "candidate"
+        build_portable.build(package, [old], previews)
+        return package, old, previews
+    subprocess.run(["cargo", "build", "--all-features", "--locked"], cwd=ROOT / "src-gpui", check=True)
+    subprocess.run(["npm", "run", "build"], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", ROOT / "src-gpui/target/debug/serylane-gpui-preview"], check=True)
+    digest = hashlib.sha256((ROOT / "src-gpui/target/debug/serylane-gpui-preview").read_bytes()).hexdigest()
+    subprocess.run(["cargo", "build", "--locked", "--manifest-path", "src-tauri/Cargo.toml",
+                    "--features", "tauri/custom-protocol", "--bin", "serylane"], check=True,
+                   env=dict(os.environ, SERYLANE_DASHBOARD_SHA256=digest))
+    qa_mac.build(root)
+    return (root, root / "stable" / STABLE / target_payload(True),
+            [root / "preview" / tag / target_payload(False) for tag in PREVIEWS])
+
+
+def command(target, stable):
+    if OS == "macos":
+        return [target / "Contents/MacOS" / (tx.STABLE if stable else tx.PREVIEW)]
+    if stable and OS == "linux":
+        return [target, "--appimage-extract-and-run"]
+    return [target]
+
+
+def smoke(target):
+    result = subprocess.run([*command(target, False), "--smoke"], timeout=75, capture_output=True)
+    require(result.returncode == 0 and b"navigation and theme passed" in result.stderr)
+
+
+def signed_cli(root, package, channel, target):
+    # Isolated test public key in the installer copy only. App updater trust remains unchanged.
+    tool = root / ("tool-"+channel)
+    if not tool.exists():
+        scripts = tool / "scripts"
+        (scripts / "direct").mkdir(parents=True)
+        shutil.copy2(HERE / "install.py", scripts / "direct")
+        shutil.copy2(ROOT / "scripts/verify-update-signature.mjs", scripts)
+        signed = json.loads(subprocess.check_output(["node", ROOT / "scripts/sign-update-fixture.mjs",
+                                                      package / "direct.json"]))
+        (tool / "src-tauri").mkdir()
+        (tool / "src-tauri/tauri.conf.json").write_text(json.dumps(
+            {"plugins": {"updater": {"pubkey": signed["pubkey"]}}}))
+        (package / "direct.json.sig").write_text(signed["signature"])
+    return [sys.executable, tool / "scripts/direct/install.py", channel, target, package]
+
+
+def upgrade(root, package, target, stable, other, data):
+    channel = "stable" if stable else "preview"
+    package = package / channel
+    manifest = json.loads((package / "direct.json").read_bytes())
+    cli = signed_cli(root, package, channel, target)
+    before = fingerprint(target)
+    untouched = fingerprint(other)
+    saved = fingerprint(data)
+    require(before in manifest["old"])
+    with patch.object(tx, "probe", side_effect=RuntimeError("injected")):
+        try:
+            tx.install(target, package, manifest, channel)
+        except RuntimeError as failure:
+            require(str(failure) == "injected")
+        else:
+            raise AssertionError("missing failure")
+    require(fingerprint(target) == before and fingerprint(data) == saved)
+    backup = target.with_name("."+target.name+".gpui-012") / "previous"
+    tx.replace(target, backup)
+    for expected in (b"installed", b"already installed"):
+        require(subprocess.check_output(cli, timeout=200).strip() == expected)
+    require(fingerprint(target) == manifest["new"] and fingerprint(backup) == before)
+    require(fingerprint(other) == untouched and fingerprint(data) == saved)
+    print("PASS", channel, target.parent.name, "rollback, interrupted rename, install, repeat, coexistence", flush=True)
+    return cli
+
+
+def launch(root, stable, number):
+    frame = root / f"frame-{number}"
+    result = root / f"result-{number}"
+    env = dict(os.environ, QA_FRAME=str(frame), QA_RESULT=str(result), QA_PASS=str(number))
+    proc = subprocess.run(command(stable, True), env=env, capture_output=True, timeout=120)
+    stage = result.read_text() if result.exists() else "missing"
+    print("App restart", number, "exit", proc.returncode, "GPUI frame", frame.exists(),
+          "WebView result", stage if stage in "0123456" else "missing", flush=True)
+    require(proc.returncode == 0 and stage == "0" and frame.read_bytes() == b"drawn")
+
+
+def main(root):
+    data = data_directory()
+    require(not data.exists() and not data.is_symlink())
+    old, previews = old_packages(root)
+    package, stable, previews = candidate(root, old, previews)
+    identity = json.loads(subprocess.check_output([*command(stable, True), "--serylane-update-probe"], timeout=60))
+    require(identity == dict(version="0.7.54", identifier="com.cmmuu.mihomodesktop", os=OS, arch=ARCH))
+    for binary in previews:
+        smoke(binary)
+    print("PASS published host identity and both original GPUI frame checks", flush=True)
+    subprocess.run(["cargo", "test", "--locked", "--manifest-path", "src-tauri/Cargo.toml",
+                    "--lib", "gpui_host::tests::reopen_storage"], check=True,
+                   env=dict(os.environ, QA_ROOT=str(root), SERYLANE_ISOLATED_INSTALL_TEST=str(HERE / "native_seed.py")))
+    if data.exists():
+        require(not data.is_symlink() and all(p.name == "install-language" for p in data.iterdir()))
+    shutil.copytree(root / "seed", data, dirs_exist_ok=True)
+    for binary in previews:
+        upgrade(root, package, binary, False, stable, data)
+        smoke(binary)
+    cli = upgrade(root, package, stable, True, previews[-1], data)
+    launch(root, stable, 1)
+    saved = fingerprint(data)
+    require(subprocess.check_output(cli, timeout=200).strip() == b"already installed")
+    require(saved == fingerprint(data))
+    launch(root, stable, 2)
+    print("PASS installed GPUI + management WebView, active subscription, node, history, rules, settings write/restart", flush=True)
+
+
+if __name__ == "__main__":
+    runner()
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"], prefix="overlay-") as temp:
+        main(Path(temp).resolve())

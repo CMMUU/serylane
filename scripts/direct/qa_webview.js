@@ -1,0 +1,37 @@
+// Included only in a disposable instrumented runner build.
+(async () => {
+  const invoke = window.__TAURI__.core.invoke;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let stage = 1;
+  try {
+    const pass = await invoke("qa_pass");
+    const expected = pass === 1 ? "dark" : "light";
+    for (let i = 0; i < 180 && !document.querySelector("#overview-go-subscriptions"); i++) await wait(200);
+    document.querySelector("#overview-go-subscriptions").click();
+    stage = 2;
+    const [sub] = await invoke("list_subscriptions");
+    const current = await invoke("get_active_profile");
+    if (!sub.active || sub.profile.id !== current.profile.id ||
+        current.profile.displayName !== "test" || current.profile.source.host !== "example.invalid" ||
+        current.summary.nodeCount !== 1 || current.revisions.length !== 2) throw Error();
+    stage = 3;
+    const rules = await invoke("get_user_rules");
+    if (rules.rules[0].rule !== "DOMAIN,example.invalid,DIRECT" ||
+        !rules.rules[0].enabled || rules.history.length !== 1) throw Error();
+    stage = 4;
+    const row = () => document.querySelector('[data-subscription-id="' + sub.profile.id + '"][aria-current="true"]');
+    for (let i = 0; i < 200 && (!row()?.getClientRects().length || document.hidden); i++) await wait(200);
+    if (!row()?.getClientRects().length || document.hidden) throw Error();
+    row().querySelector('[data-subscription-action="more"]').click();
+    stage = 5;
+    const settings = await invoke("get_settings");
+    if (settings.theme !== expected || settings.autoCheckUpdates) throw Error();
+    if (pass === 1) {
+      const saved = await invoke("update_settings", {settings: {...settings, theme: "light"}});
+      if (saved.theme !== "light") throw Error();
+    }
+    stage = 0;
+  } finally {
+    await invoke("qa_finish", {stage});
+  }
+})();

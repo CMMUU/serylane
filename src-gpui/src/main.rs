@@ -1378,7 +1378,9 @@ fn smoke(handle: gpui::WindowHandle<Preview>, visible: bool, cx: &mut App) {
     .detach();
 }
 
+mod dashboard;
 fn main() {
+    dashboard::dispatch();
     gpui_platform::application().run(|cx: &mut App| {
         cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
         let mode = std::env::args_os().nth(1);
