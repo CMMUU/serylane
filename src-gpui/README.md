@@ -2,12 +2,12 @@
 
 隔离的界面样例，使用 Rust 1.100.0 与 GPUI 0.3.0。仅处理内存样例及临时测试数据。订阅、配置、排序、备份、热键、核心元数据和更新界面均不代表真实业务能力。不连接正式配置、代理、MCP 或更新清单。预览包只供测试，独立标识为 com.cmmuu.serylane.gpui.preview，更新渠道为手动获取预览包。
 
-在 src-gpui 运行下列命令。Python 3 脚本从 target/debug 生成 QA ZIP 和 SHA-256，macOS 仅做临时签名。禁止将此工件作为已签名发行包。
+在 src-gpui 运行下列命令。Python 3 脚本从 target/release 生成 QA ZIP 和 SHA-256，macOS 仅做临时签名。禁止将此工件作为已签名发行包。
 
 ```sh
 cargo test --locked
 cargo test --locked --all-features
-cargo build --locked --all-features
+cargo build --release --locked --all-features
 python3 preview.py package
 python3 preview.py smoke
 python3 preview.py visible
@@ -24,3 +24,17 @@ python3 preview.py visible
 ## macOS 发行前检查
 
 独立预览不含稳定版的 Mihomo、登录或 TUN 服务。verify-preview-macos.sh 默认执行发行检查，需从受信环境提供 APPLE_TEAM_ID。qa 只验布局与代码完整性，identity 再验 Developer ID、团队、强化运行时和安全时间戳，release 还要求已附加的公证票据及 Gatekeeper 通过。检查脚本不访问签名私钥，不发起公证。只在同一候选三端通过后进入独立签名流程，禁止复用稳定更新清单。
+
+## 预览版安装与验签
+
+预览版只提供独立便携包。按系统和架构选择一个 ZIP，使用 SHA256SUMS 核对摘要。仓库根目录可运行以下命令，分别验证校验清单与下载包的独立签名。将文件名替换为实际下载的版本。
+
+```sh
+node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json SHA256SUMS SHA256SUMS.sig
+file=serylane-gpui-preview-0.1.0-linux-x86_64.zip
+node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json "$file" "$file.sig"
+```
+
+解压到独立目录。macOS 用系统归档实用工具打开 ZIP，再打开 Serylane GPUI Preview.app。Windows 解压后运行 serylane-gpui-preview.exe。Linux 用 unzip 保留执行位，再运行 ./serylane-gpui-preview。退出后删除解压目录即可移除便携包。无需安装系统服务或替换正式版。
+
+远程流程对同一提交执行六项原生测试和优化构建。两份 macOS 包单独完成签名、公证、附票与重新解压启动验证。最终签名任务仅接收公证后的 macOS 和通过验证的 Linux、Windows 包，验签完成后输出 signed-preview 工件。工作流不发布 GitHub Release。仅 QA 工件或中间工件不可用于分发。

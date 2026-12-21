@@ -39,7 +39,7 @@ jobs:
             libssl-dev libasound2-dev libudev-dev libclang-dev fonts-noto-cjk xvfb xauth weston wayland-utils
       - run: cargo test --locked
       - run: cargo test --all-features --locked
-      - run: cargo build --all-features --locked
+      - run: cargo build --release --all-features --locked
       - run: python preview.py package
       - name: Packaged application
         if: runner.os != 'Linux'
@@ -59,7 +59,111 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1600x1000x24" bash wayland-qa.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: QA-only-${{ matrix.os }}-${{ github.sha }}
+          name: portable-${{ matrix.os }}-${{ github.sha }}
           path: src-gpui/target/preview/
+          if-no-files-found: error
+          retention-days: 7
+
+  notarize:
+    needs: native
+    if: github.repository == 'CMMUU/serylane' && github.actor == 'CMMUU' && github.event.before == '53a3c37f152a7943dd95fef8f7f804e72205d631'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: src-gpui
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable-${{ matrix.os }}-${{ github.sha }}
+          path: src-gpui/target/preview
+      - name: Sign and notarize the isolated preview
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash sign-preview-macos.sh
+      - name: Reinstall stapled archive and check Gatekeeper and window
+        env:
+          CHECK_STAPLED: '1'
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          python3 preview.py smoke
+          python3 preview.py visible
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notarized-${{ matrix.os }}-${{ github.sha }}
+          path: src-gpui/target/preview/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: notarize
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-windows-*-${{ github.sha }}
+          path: packages
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-ubuntu-*-${{ github.sha }}
+          path: packages
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: notarized-macos-*-${{ github.sha }}
+          path: packages
+          merge-multiple: true
+      - name: Check archive set and locked signer
+        run: |
+          cd packages
+          for suffix in darwin-arm64 darwin-x86_64 win32-AMD64 win32-ARM64 linux-aarch64 linux-x86_64; do
+            test -s "serylane-gpui-preview-0.1.0-$suffix.zip"
+          done
+          test "$(find . -type f | wc -l)" -eq 12
+          sed -i 's/\r$//' ./*.zip.sha256
+          sha256sum -c ./*.zip.sha256
+          sha256sum -- *.zip > SHA256SUMS
+          rm ./*.zip.sha256
+          cd ..
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Detached signatures for portable archives and checksums
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          for file in packages/*.zip packages/SHA256SUMS; do
+            node_modules/.bin/tauri signer sign "$file" >/dev/null
+          done
+      - name: Verify against the project public key
+        run: |
+          for file in packages/*.zip packages/SHA256SUMS; do
+            node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json "$file" "$file.sig"
+          done
+          cd packages
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-preview-${{ github.sha }}
+          path: packages/
           if-no-files-found: error
           retention-days: 7

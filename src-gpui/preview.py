@@ -1,4 +1,4 @@
-"""Build and check a local QA archive. No publisher, updater or network client."""
+"""Build and check an isolated portable preview archive. No publisher, updater or network client."""
 import hashlib
 import os
 import platform
@@ -14,7 +14,7 @@ NAME = "Serylane GPUI Preview"
 BINARY = "serylane-gpui-preview" + (".exe" if sys.platform == "win32" else "")
 IDENTIFIER = "com.cmmuu.serylane.gpui.preview"
 OUT = Path("target/preview")
-ARCHIVE = OUT / f"{Path(BINARY).stem}-{sys.platform}-{platform.machine()}.zip"
+ARCHIVE = OUT / f"{Path(BINARY).stem}-0.1.0-{sys.platform}-{platform.machine()}.zip"
 
 
 def package():
@@ -31,7 +31,7 @@ def package():
                         CFBundlePackageType="APPL", CFBundleShortVersionString="0.1.0",
                         CFBundleVersion="1", NSHighResolutionCapable=True)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-        shutil.copy2(Path("target/debug") / BINARY, executable)
+        shutil.copy2(Path("target/release") / BINARY, executable)
         if sys.platform == "darwin":
             subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         for file in ("../LICENSE", "README.md"):
@@ -62,9 +62,14 @@ def smoke(visible=False):
         executable, = root.rglob(BINARY)
         if mac:
             app = executable.parents[2]
-            subprocess.run(["bash", "verify-preview-macos.sh", app, "qa"], check=True)
+            gate = "release" if os.environ.get("CHECK_STAPLED") == "1" else "qa"
+            subprocess.run(["bash", "verify-preview-macos.sh", app, gate], check=True)
         elif sys.platform != "win32":
-            executable.chmod(0o755)
+            with zipfile.ZipFile(ARCHIVE) as archive:
+                mode = archive.getinfo(BINARY).external_attr >> 16
+            if not mode & 0o111:
+                raise RuntimeError("Archive lacks executable bit")
+            executable.chmod(mode & 0o777)
         mode = "--visible-smoke" if visible else "--smoke"
         frame = "visible frame" if visible else "frame"
         for option, expected, markers in [
