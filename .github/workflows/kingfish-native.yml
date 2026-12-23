@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   native:
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == '69e9d339b11232b43a1f0a328b0bd218fac26982'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == 'd987042e84c89f10b62ad99160778579dc6ceb4d'
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +57,8 @@ jobs:
           npm ci
           npm run core:prepare
           git rev-parse HEAD
+      - name: Check startup state and Windows baseline regressions
+        run: python scripts/direct/test_release_gate.py
       - name: Native installation and GUI restart
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -74,7 +76,7 @@ jobs:
           retention-days: 3
 
   graphics:
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == '69e9d339b11232b43a1f0a328b0bd218fac26982'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == 'd987042e84c89f10b62ad99160778579dc6ceb4d'
     strategy:
       fail-fast: false
       matrix:
@@ -129,7 +131,7 @@ jobs:
 
   distribution:
     needs: [native, graphics]
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == '69e9d339b11232b43a1f0a328b0bd218fac26982'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == 'd987042e84c89f10b62ad99160778579dc6ceb4d'
     strategy:
       fail-fast: false
       matrix:
@@ -213,7 +215,7 @@ jobs:
 
   sign:
     needs: distribution
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == '69e9d339b11232b43a1f0a328b0bd218fac26982'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == 'd987042e84c89f10b62ad99160778579dc6ceb4d'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -287,7 +289,7 @@ jobs:
 
   acceptance:
     needs: sign
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == '69e9d339b11232b43a1f0a328b0bd218fac26982'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == 'd987042e84c89f10b62ad99160778579dc6ceb4d'
     strategy:
       fail-fast: false
       matrix:
@@ -352,7 +354,7 @@ jobs:
 
   publish:
     needs: acceptance
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == '69e9d339b11232b43a1f0a328b0bd218fac26982'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/qa/kingfish-native-012' && github.actor == 'CMMUU' && github.event.before == 'd987042e84c89f10b62ad99160778579dc6ceb4d'
     permissions:
       contents: write
     runs-on: ubuntu-24.04

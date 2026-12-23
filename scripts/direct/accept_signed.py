@@ -1,5 +1,6 @@
 """Black-box acceptance on clean hosted runners. Never linked into the apps."""
 import csv
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -81,25 +82,43 @@ def wait_until(predicate, timeout=60):
     raise RuntimeError("release acceptance timeout: " + str(predicate.__code__.co_firstlineno))
 
 
-def check_data(data):
+def state_time(state):
+    stamp = datetime.fromisoformat(state["updatedAt"].replace("Z", "+00:00"))
+    require(stamp.tzinfo == timezone.utc)
+    return stamp
+
+
+def check_started_state(old, new, previous):
+    # AppStorage::mark_clean_shutdown(false) writes precisely these fields.
+    # This gate terminates the host externally, so no graceful shutdown is expected.
+    require(old["cleanShutdown"] is True and new["cleanShutdown"] is False)
+    require(state_time(old) <= state_time(previous) < state_time(new))
+    require(new == dict(old, cleanShutdown=False, updatedAt=new["updatedAt"]))
+
+
+def check_data(data, previous=None):
     seed = ROOT / "seed"
     for source in seed.rglob("*"):
         if source.is_file():
             dest = data / source.relative_to(seed)
             if source.suffix == ".json":
                 old, new = (json.loads(p.read_bytes()) for p in (source, dest))
-                if source.name == "settings.json":
+                if source == seed / "state.json" and previous is not None:
+                    check_started_state(old, new, previous)
+                elif source.name == "settings.json":
                     require(old["manualOutbound"] and old["theme"] == "dark")
                     for key in ("manualOutbound", "theme"):
                         require(old[key] == new[key])
                 elif source.name != "app-log-v1.json":
-                    require(old == new)
+                    if old != new:
+                        raise ValueError("Unexpected change in seed file: " + source.name)
             else:
                 require(source.read_bytes() == dest.read_bytes())
 
 
 def launch(target, stable, cli, data):
     # All process control is external to the release and scoped to a new hosted VM.
+    previous = json.loads((data / "state.json").read_bytes()) if stable else None
     baseline = set(processes())
     with subprocess.Popen(ci.command(target, stable), stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as proc:
@@ -120,7 +139,7 @@ def launch(target, stable, cli, data):
                 wait_until(lambda: child not in processes())
                 time.sleep(6)
                 require(proc.poll() is None)
-                check_data(data)
+                check_data(data, previous)
                 if OS == "linux":
                     tree = subprocess.check_output(["xwininfo", "-root", "-tree"])
                     require(b"Serylane" in tree or b"serylane" in tree)
@@ -144,7 +163,7 @@ def launch(target, stable, cli, data):
                 raise
     wait_until(lambda: not any(pid not in baseline and name.startswith("serylane")
                                for pid, name in processes().items()))
-    check_data(data)
+    check_data(data, previous)
     print("PASS release launch, busy refusal, retained seed", cli[1], flush=True)
 
 
@@ -155,6 +174,9 @@ def exercise(package, target, stable, other, data):
     before, untouched, saved = map(fingerprint, (target, other, data))
     backup = backup_path(target.with_name("."+target.name+".gpui-012"))
     manifest = json.loads((directory / "direct.json").read_bytes())
+    if stable and OS == "windows":
+        require(len(manifest["old"]) == 2)
+        require(len({v[1] for v in manifest["old"]}) == 2)
     require(before in manifest["old"])
     negative_cases(cli, directory, before, data, saved)
     for cycle in range(2):

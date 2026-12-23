@@ -28,6 +28,29 @@ def clean(binary):
         require(marker not in raw)
 
 
+def windows_baselines(nsis):
+    # Read the MSI administrative image separately, without changing the
+    # installed NSIS copy. Acceptance independently installs each via /i or /S.
+    require(OS == "windows" and os.environ["QA_INSTALLER"] == "default")
+    source = WORK / "msi"
+    source.mkdir()
+    suffix = "arm64" if ARCH == "aarch64" else "x64"
+    msi = ci.fetch(source, ci.STABLE, f"Serylane_0.7.54_{suffix}_en-US.msi")
+    image = source / "image"
+    image.mkdir()
+    subprocess.run(["msiexec.exe", "/a", msi, "/qn", "/norestart", f"TARGETDIR={image}"],
+                   check=True, timeout=240)
+    binary, = image.rglob("serylane.exe")
+    for path in (nsis, binary):
+        require(not path.is_symlink() and path.is_file())
+        identity = json.loads(subprocess.check_output([path, "--serylane-update-probe"], timeout=60))
+        require(identity == dict(version="0.7.54", identifier="com.cmmuu.mihomodesktop",
+                                 os=OS, arch=ARCH))
+    require(fingerprint(nsis) != fingerprint(binary))
+    print("PASS verified independent NSIS and MSI host baselines", ARCH, flush=True)
+    return [nsis, binary]
+
+
 def build():
     WORK.mkdir()
     old, previews = ci.old_packages(WORK)
@@ -47,7 +70,8 @@ def build():
             for name in ("direct.json", target_payload(ch == "stable")):
                 (WORK / ch / name).rename(dest / name)
     else:
-        ci.build_portable.build(OUT, [old], previews, FEATURES)
+        baselines = windows_baselines(old) if OS == "windows" else [old]
+        ci.build_portable.build(OUT, baselines, previews, FEATURES)
     clean(DASH)
     clean(ROOT / "src-tauri/target/release" / ("serylane" + EXT))
     tool = WORK / "tool"
