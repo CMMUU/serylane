@@ -9,10 +9,10 @@ import sys
 from install import ROOT, ARCH, OS, fingerprint, require, target_payload, PREVIEW, STABLE, probe
 
 
-def build(root):
+def build(root, profile="debug"):
     require(OS == "macos" and ARCH in ("aarch64", "x86_64"))
     host_arch, preview_arch = ("aarch64", "arm64") if ARCH == "aarch64" else ("x64", "x86_64")
-    gpui = ROOT / "src-gpui/target/debug" / PREVIEW
+    gpui = ROOT / "src-gpui/target" / profile / PREVIEW
     digest = hashlib.sha256(gpui.read_bytes()).hexdigest()
     for channel, tags in [("preview", ["gpui-preview-0.1.0", "gpui-preview-0.1.1"]),
                           ("stable", ["v0.7.54"])]:
@@ -43,7 +43,7 @@ def build(root):
         binaries = contents / "MacOS"
         if stable:
             shutil.copy2(gpui, binaries / ("serylane-dashboard-"+digest))
-            shutil.copy2(ROOT / "src-tauri/target/debug/serylane", binaries / STABLE)
+            shutil.copy2(ROOT / "src-tauri/target" / profile / STABLE, binaries / STABLE)
         else:
             shutil.copy2(gpui, binaries / PREVIEW)
             plist = contents / "Info.plist"

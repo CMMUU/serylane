@@ -87,6 +87,7 @@ struct Preview {
     #[cfg(feature = "fixture-core-metadata")]
     core_metadata_focus: [FocusHandle; core_metadata_preview::Choice::ALL.len()],
     theme_override: Option<ThemeMode>,
+    #[cfg(feature = "qa-smoke")]
     frames: u64,
 }
 
@@ -1008,9 +1009,12 @@ mod sidebar_accessibility {
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frames += 1;
-        if self.frames == 1 {
-            eprintln!("serylane-gpui: first frame");
+        #[cfg(feature = "qa-smoke")]
+        {
+            self.frames += 1;
+            if self.frames == 1 {
+                eprintln!("serylane-gpui: first frame");
+            }
         }
         let p = self
             .theme_override
@@ -1327,6 +1331,7 @@ fn open_failed(error: impl std::fmt::Display) -> ! {
 }
 
 // Exercise the real window's event dispatch, without injecting system input.
+#[cfg(feature = "qa-smoke")]
 fn smoke(handle: gpui::WindowHandle<Preview>, visible: bool, cx: &mut App) {
     let window = gpui::AnyWindowHandle::from(handle);
     cx.spawn(async move |cx| {
@@ -1383,10 +1388,16 @@ fn main() {
     dashboard::dispatch();
     gpui_platform::application().run(|cx: &mut App| {
         cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
+        #[cfg(feature = "qa-smoke")]
         let mode = std::env::args_os().nth(1);
+        #[cfg(feature = "qa-smoke")]
         let visible = mode.as_deref() == Some("--visible-smoke".as_ref());
+        #[cfg(feature = "qa-smoke")]
         let check = visible || mode.as_deref() == Some("--smoke".as_ref());
         let bounds = Bounds::centered(None, size(px(1040.), px(680.)), cx);
+        #[cfg(not(feature = "qa-smoke"))]
+        let opening = open_preview(cx, bounds);
+        #[cfg(feature = "qa-smoke")]
         let opening = if mode.as_deref() == Some("--simulate-open-error".as_ref()) {
             gpui::Task::ready(Err(std::io::Error::other("injected").into()))
         } else {
@@ -1395,6 +1406,7 @@ fn main() {
         cx.spawn(async move |cx| {
             let result = opening.await;
             cx.update(|cx| match result {
+                #[cfg(feature = "qa-smoke")]
                 Ok(handle) if check => {
                     #[cfg(target_os = "linux")]
                     eprintln!("serylane-gpui: compositor {}", cx.compositor_name());
@@ -1553,6 +1565,7 @@ fn open_preview(
                     #[cfg(feature = "fixture-core-metadata")]
                     core_metadata_focus,
                     theme_override: None,
+                    #[cfg(feature = "qa-smoke")]
                     frames: 0,
                 }
             })

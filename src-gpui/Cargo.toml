@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 
 [features]
 default = []
+qa-smoke = []
 fixture-display = ["dep:serylane-config-preview", "dep:serde_yaml"]
 fixture-backup = ["dep:serylane-backup-preview-display"]
 subscription-status-fixture = ["dep:serylane-subscription-display-fixture"]

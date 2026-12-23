@@ -313,3 +313,5 @@ if __name__ == "__main__":
     runner()
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"], prefix="overlay-") as temp:
         main(Path(temp).resolve())
+        # Transfer only synthetic storage to the fresh signed-package runners.
+        shutil.make_archive(str(ROOT / "seed"), "tar", Path(temp) / "seed")

@@ -11,10 +11,10 @@ from prepare import prepare
 from appimage import finalize
 
 
-def build(output, stable, preview):
+def build(output, stable, preview, features=("--all-features",)):
     require(OS in ("windows", "linux") and not output.exists())
     output.mkdir(mode=0o700)
-    subprocess.run(["cargo", "build", "--locked", "--release", "--all-features"],
+    subprocess.run(["cargo", "build", "--locked", "--release", *features],
                    cwd=ROOT / "src-gpui", check=True)
     dashboard = ROOT / "src-gpui/target/release" / (PREVIEW + (".exe" if OS == "windows" else ""))
     prepare("preview", output / "preview", dashboard, preview)

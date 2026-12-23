@@ -305,7 +305,14 @@ fn install() -> Result<&'static str> {
         .try_into()
         .map_err(|_| "usage")?;
     let channel = channel.to_str().ok_or("usage")?;
-    check(matches!(channel, "stable" | "preview") && matches!(ARCH, "aarch64" | "x86_64"))?;
+    check(
+        matches!(
+            channel,
+            "stable" | "preview" | "restore-stable" | "restore-preview"
+        ) && matches!(ARCH, "aarch64" | "x86_64"),
+    )?;
+    let restore = channel.starts_with("restore-");
+    let channel = channel.strip_prefix("restore-").unwrap_or(channel);
     let stable = channel == "stable";
     let root = env::current_exe()?.parent().ok_or("package")?.to_owned();
     let m = manifest(&root, channel)?;
@@ -342,10 +349,19 @@ fn install() -> Result<&'static str> {
         if regular(&target)?.is_none() {
             idle(stable)?;
             rename(&backup, &target)?;
+            if restore {
+                return Ok("restored");
+            }
         }
     }
     let current = fingerprint(&target, None)?;
     idle(stable)?;
+    if restore {
+        check(has_backup && current == m.new)?;
+        rollback(&target, &backup, &work)?;
+        check(m.old.contains(&fingerprint(&target, None)?))?;
+        return Ok("restored");
+    }
     if current == m.new {
         if let Err(e) = probe(&target, stable) {
             if regular(&backup)?.is_some() {
@@ -398,7 +414,8 @@ fn main() {
                 match e.to_string().as_str() {
                     "busy" =>
                         "Target busy. Close the selected application and its services before retrying.",
-                    "usage" => "Usage: serylane-install stable|preview TARGET",
+                    "usage" =>
+                        "Usage: serylane-install stable|preview|restore-stable|restore-preview TARGET",
                     _ => "Installation stopped. Check the signed package, target and permissions.",
                 }
             );
