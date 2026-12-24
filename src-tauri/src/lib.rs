@@ -17,6 +17,8 @@ mod local_routing;
 #[cfg(target_os = "macos")]
 mod macos_menu_panel;
 #[cfg(target_os = "macos")]
+mod macos_quick;
+#[cfg(target_os = "macos")]
 mod macos_service;
 #[cfg(target_os = "macos")]
 mod macos_update_install;
@@ -1770,6 +1772,15 @@ fn macos_proxy_action(app: &AppHandle, command: macos_menu_panel::MenuCommand) {
     use proxy_control::{Request, RouteIntent};
     let action = command.action;
     match action {
+        Action::OpenAi(details) => {
+            if reveal_main_window(app) {
+                let _ = app.emit(
+                    "navigate-view",
+                    if details { "ai-details" } else { "proxies" },
+                );
+            }
+            return;
+        }
         Action::OpenWindow => {
             reveal_main_window(app);
             return;
@@ -1795,6 +1806,10 @@ fn macos_proxy_action(app: &AppHandle, command: macos_menu_panel::MenuCommand) {
             update_macos_proxy_controls(&app, &current);
             app.state::<MenuProcess>()
                 .reject(command.id, "配置有变化，请重新打开菜单确认。".into());
+            return;
+        }
+        if let Action::Quick(op, token) = action {
+            macos_quick::refresh(&app, Some((op, token))).await;
             return;
         }
         let result = if let Action::Route(token) = action {
@@ -1827,7 +1842,12 @@ fn macos_proxy_action(app: &AppHandle, command: macos_menu_panel::MenuCommand) {
                 Action::Tun(false) => Request::Stop {
                     mode: Some(NetworkMode::Tun),
                 },
-                Action::Route(_) | Action::OpenWindow | Action::OpenRoute | Action::Quit => return,
+                Action::Quick(..)
+                | Action::OpenAi(_)
+                | Action::Route(_)
+                | Action::OpenWindow
+                | Action::OpenRoute
+                | Action::Quit => return,
             };
             proxy_control::execute(&app, request).await.map(|_| ())
         };
@@ -1865,6 +1885,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder
+        .manage(macos_quick::Monitor::default())
         .manage(macos_menu_panel::MenuProcess::default())
         .manage(macos_window_recovery::MainWindowRecovery::default())
         .on_page_load(macos_window_recovery::loaded)
@@ -1955,6 +1976,7 @@ pub fn run() {
                                 let handle = handle.clone();
                                 tauri::async_runtime::spawn(async move {
                                     proxy_control::observe(&handle).await;
+                                    macos_quick::refresh(&handle, None).await;
                                 });
                             }
                             Event::Command(command) => {
@@ -1993,6 +2015,7 @@ pub fn run() {
                         }
                         if handle.state::<macos_menu_panel::MenuProcess>().is_visible() {
                             proxy_control::observe(&handle).await;
+                            macos_quick::refresh(&handle, None).await;
                         }
                     }
                 });
