@@ -1,0 +1,4 @@
+# CPython 3.12 Windows x64 and ARM64, hosted CI only.
+Pillow==12.2.0 \
+    --hash=sha256:7f84204dee22a783350679a0333981df803dac21a0190d706a50475e361c93f5 \
+    --hash=sha256:af73337013e0b3b46f175e79492d96845b16126ddf79c438d7ea7ff27783a414

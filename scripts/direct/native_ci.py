@@ -254,7 +254,9 @@ def launch(root, stable, number, cli):
                         if proc.poll() is not None or time.monotonic() >= deadline:
                             raise RuntimeError("GPUI restart readback failed before capture")
                         time.sleep(0.05)
-                    require(ready.read_bytes() == b"readback-ok")
+                    marker, sep, pid = ready.read_bytes().partition(b":")
+                    require(marker == b"readback-ok" and sep and pid.isdigit() and 0 < int(pid) <= 0xffffffff)
+                    env["QA_WINDOW_PID"] = pid.decode("ascii")
                     print("PASS GPUI order and quota readback before native screenshot", flush=True)
                     subprocess.run([sys.executable, HERE / "qa_capture.py"], env=env,
                                    check=True, timeout=20)

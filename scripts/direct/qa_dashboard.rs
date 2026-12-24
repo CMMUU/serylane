@@ -51,7 +51,7 @@ let handle = gpui::AnyWindowHandle::from(task.await.unwrap());
                 let ready=std::path::PathBuf::from(std::env::var_os("QA_CAPTURE_READY").unwrap());
                 let captured=std::path::PathBuf::from(std::env::var_os("QA_CAPTURE_OK").unwrap());
                 let temp=ready.with_extension("tmp");
-                std::fs::write(&temp,b"readback-ok").unwrap();
+                std::fs::write(&temp,format!("readback-ok:{}",std::process::id())).unwrap();
                 std::fs::rename(temp,ready).unwrap();
                 for _ in 0..500 {
                     if captured.exists() {break}

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 from native_ci import runner
 from install import OS, ROOT, require
 
@@ -17,18 +18,7 @@ def capture():
     elif OS == "macos":
         cmd = ["/usr/sbin/screencapture", "-x", "-m", dest]
     else:
-        cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", """
-        $ErrorActionPreference = 'Stop'
-        Add-Type -AssemblyName System.Drawing
-        Add-Type -AssemblyName System.Windows.Forms
-        $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        $b = New-Object System.Drawing.Bitmap($r.Width, $r.Height)
-        $g = [System.Drawing.Graphics]::FromImage($b)
-        try {
-            $g.CopyFromScreen($r.Location,[System.Drawing.Point]::Empty,$r.Size)
-            $b.Save($env:QA_SCREEN,[System.Drawing.Imaging.ImageFormat]::Png)
-        } finally { $g.Dispose(); $b.Dispose() }
-        """]
+        cmd = [sys.executable, Path(__file__).with_name("qa_windows.py")]
     require(Path(os.environ["QA_SCREEN"]).resolve() == dest.resolve())
     subprocess.run(cmd, check=True, timeout=15)
     data = dest.read_bytes()
