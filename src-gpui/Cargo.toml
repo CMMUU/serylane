@@ -17,6 +17,8 @@ fixture-app-update = ["dep:serylane-app-update-display-fixture"]
 fixture-core-metadata = ["dep:serylane-core-metadata-preflight"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 serylane-core-metadata-preflight = { path = "core-metadata-model", version = "=0.1.0", optional = true }
 serylane-app-update-display-fixture = { path = "app-update-model/display", version = "=0.1.0", optional = true }
 serylane-subscription-display-fixture = { path = "../crates/subscription-display", optional = true }

@@ -52,7 +52,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev xdg-utils libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
             libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libasound2-dev \
-            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11 squashfs-tools rpm zenity
+            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11 squashfs-tools rpm zenity imagemagick
       - name: Install WiX
         if: runner.os == 'Windows'
         run: dotnet tool install --global wix --version 5.0.2
@@ -77,3 +77,16 @@ jobs:
           else
             python scripts/direct/native_ci.py
           fi
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: isolated-gpui-${{ matrix.os }}-${{ github.sha }}
+          path: isolated-gpui.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seed-${{ matrix.os }}-${{ matrix.installer }}-${{ github.sha }}
+          path: seed.tar
+          if-no-files-found: error
+          retention-days: 3

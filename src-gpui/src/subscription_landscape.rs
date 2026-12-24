@@ -75,7 +75,7 @@ fn ridge(layer: usize, x: f32, z: f32, t: f32) -> f32 {
         + 0.025 * (t * 0.73 + u * 25. + layer as f32).cos()
 }
 
-fn mountains(
+pub(super) fn mountains(
     t: f32,
     dark: bool,
     painted: std::rc::Rc<std::cell::Cell<bool>>,

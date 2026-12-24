@@ -20,14 +20,6 @@ def instrument(root):
     patch(root / "src-gpui/src/dashboard.rs", """if task.await.is_err() {
                 std::process::exit(1);
             }
-            cx.update(|cx| cx.activate(true));""", """let handle = gpui::AnyWindowHandle::from(task.await.unwrap());
-            cx.update(|cx| cx.activate(true));
-            cx.background_executor().timer(std::time::Duration::from_millis(900)).await;
-            handle.update(cx, |root, window, cx| {
-                let view = root.downcast::<Dashboard>().ok().unwrap();
-                assert_eq!(view.read(cx).0, [1, 1, 1, 1, 1, 3]);
-                window.refresh();
-                window.draw(cx).clear(cx);
-                std::fs::write(std::env::var_os("QA_FRAME").unwrap(), b"drawn").unwrap();
-                cx.quit();
-            }).unwrap();""")
+            cx.update(|cx| cx.activate(true));""", (here / "qa_dashboard.rs").read_text(encoding="utf-8"))
+    marker = "let storage = AppStorage::from_app(app.handle()).map_err(|error| error.to_string())?;"
+    patch(lib, marker, marker + "\n            qa_second_subscription(&storage);")

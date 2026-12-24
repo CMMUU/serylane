@@ -16,7 +16,7 @@ import { invoke } from "@tauri-apps/api/core";
     for (let i = 0; i < 180 && !document.querySelector("#overview-go-subscriptions"); i++) await wait(200);
     document.querySelector("#overview-go-subscriptions").click();
     stage = 2;
-    const [sub] = await invoke("list_subscriptions");
+    const sub = (await invoke("list_subscriptions")).find(s => s.active);
     const current = await invoke("get_active_profile");
     if (!sub.active || sub.profile.id !== current.profile.id ||
         current.profile.displayName !== "test" || current.profile.source.host !== "example.invalid" ||

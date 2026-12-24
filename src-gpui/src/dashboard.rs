@@ -1,51 +1,290 @@
-// The production host sends only counts via a private pipe. Never initialize Preview.
+// The verified host owns profile storage, network access and lifecycle checks.
+#[path = "live_protocol.rs"]
+mod live_protocol;
 use gpui::{prelude::*, *};
-use std::io::{BufRead, Read};
+use live_protocol::{Action, Frame, LIMIT};
+use serylane_profile_order::Uuid;
+use std::io::{BufRead, Read, Write};
+use std::time::{Duration, Instant};
 
-struct Dashboard([usize; 6]);
-
-impl Render for Dashboard {
+#[derive(Clone)]
+struct Drag(Uuid, String);
+impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let labels = [
-            "配置",
-            "远程订阅",
-            "当前选用",
-            "手动节点记录",
-            "用户规则",
-            "历史版本",
-        ];
+        div()
+            .rounded_md()
+            .bg(rgb(0x2057d5))
+            .text_color(rgb(0xffffff))
+            .px_3()
+            .py_2()
+            .child(self.1.clone())
+    }
+}
+
+struct Dashboard {
+    frame: Frame,
+    busy: bool,
+    start: Instant,
+    last: Instant,
+    inbox: std::sync::mpsc::Receiver<Frame>,
+}
+impl Dashboard {
+    fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.last = Instant::now();
+        if writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            serde_json::to_string(&action).unwrap()
+        )
+        .is_err()
+        {
+            cx.quit()
+        }
+        cx.notify();
+    }
+    fn button(
+        &self,
+        id: &'static str,
+        index: usize,
+        label: &'static str,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id((id, index))
+            .rounded_md()
+            .px_3()
+            .py_2()
+            .text_sm()
+            .bg(rgb(0xe8edfa))
+            .text_color(rgb(0x2057d5))
+            .child(label)
+            .when(!self.busy, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xd8e3ff)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.send(action, cx)))
+            })
+    }
+}
+impl Render for Dashboard {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = crate::theme::Theme::Light.colors();
+        let state = &self.frame.state;
+        let active = state.rows.iter().find(|r| Some(r.id) == state.active);
+        let name = active
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| "未选用远程订阅".into());
+        let remaining = active
+            .and_then(|r| r.remaining)
+            .map(|v| format!("{:.2} GiB", v as f64 / 1073741824.))
+            .unwrap_or_else(|| "未提供".into());
+        let ai = active
+            .map(|r| if r.ai { "已启用" } else { "未启用" })
+            .unwrap_or("请查看完整管理");
+        let animated = !cx.reduce_motion() && window.is_visible() && window.is_window_active();
+        let phase = if animated {
+            self.start.elapsed().as_secs_f32()
+        } else {
+            0.
+        };
+        let hero = div()
+            .h(px(171.))
+            .flex_shrink_0()
+            .relative()
+            .overflow_hidden()
+            .rounded_xl()
+            .bg(rgb(0xf8f7ff))
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(crate::subscription_landscape::mountains(
+                phase,
+                false,
+                Default::default(),
+                true,
+            ))
+            .child(div().text_sm().text_color(rgb(p.success)).child("当前使用"))
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(FontWeight::BOLD)
+                    .truncate()
+                    .child(name),
+            )
+            .child(div().text_sm().text_color(rgb(p.muted)).child("剩余流量"))
+            .child(div().text_xl().child(remaining));
+        let mut list = div().id("live-rows").flex_1().min_h_0().overflow_y_scroll();
+        for (index, row) in state.rows.iter().enumerate() {
+            let id = row.id;
+            let nodes = row
+                .nodes
+                .map(|v| format!("{v} 个节点"))
+                .unwrap_or_else(|| "节点数未知".into());
+            let fetched = row.fetched.as_deref().unwrap_or("尚未获取");
+            let mut item = div()
+                .id(("row", index))
+                .flex()
+                .items_center()
+                .gap_3()
+                .mb_2()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(p.soft))
+                .child(
+                    div()
+                        .id(("handle", index))
+                        .px_2()
+                        .py_3()
+                        .text_color(rgb(p.muted))
+                        .child("⠿")
+                        .when(!self.busy, |el| {
+                            el.cursor_pointer()
+                                .on_drag(Drag(id, row.name.clone()), |drag, _, _, cx| {
+                                    cx.new(|_| drag.clone())
+                                })
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().truncate().child(row.name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(p.muted))
+                                .child(format!("{nodes}   ·   更新 {fetched}")),
+                        ),
+                )
+                .on_drop(cx.listener(move |this, drag: &Drag, _, cx| {
+                    if drag.0 != id {
+                        this.send(
+                            Action::Move {
+                                id: drag.0,
+                                anchor: id,
+                            },
+                            cx,
+                        )
+                    }
+                }));
+            if state.active == Some(id) {
+                item = item.child(div().text_sm().text_color(rgb(p.success)).child("使用中"));
+            } else if row.revision.is_some() {
+                item = item.child(self.button("activate", index, "选用", Action::Activate(id), cx));
+            }
+            list = list.child(item.child(self.button(
+                "refresh",
+                index,
+                "刷新",
+                Action::Refresh(id),
+                cx,
+            )));
+        }
+        if state.rows.is_empty() {
+            list = list.child(div().p_4().child("暂无远程订阅，请在完整管理中添加。"));
+        }
         div()
             .size_full()
             .flex()
             .flex_col()
-            .p_8()
+            .p_5()
             .gap_3()
-            .bg(rgb(0x102433))
-            .text_color(rgb(0xf3faf9))
-            .child(div().text_2xl().child("Serylane"))
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
             .child(
-                div()
-                    .text_color(rgb(0x8edecd))
-                    .child("启动时的本地配置概览"),
-            )
-            .children(labels.into_iter().zip(self.0).map(|(name, count)| {
                 div()
                     .flex()
+                    .items_center()
                     .justify_between()
-                    .child(name)
-                    .child(count.to_string())
-            }))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Serylane   /   订阅"),
+                    )
+                    .child(
+                        div()
+                            .id("manage")
+                            .cursor_pointer()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(rgb(p.accent))
+                            .text_color(rgb(0xffffff))
+                            .child("完整管理 · 节点、AI 代理与设置  →")
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
+            )
+            .child(hero)
             .child(
                 div()
-                    .id("manage")
-                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .bg(rgb(p.panel))
                     .rounded_lg()
-                    .p_3()
-                    .bg(rgb(0x176c63))
-                    .child("打开完整管理界面  →")
-                    .on_click(|_, _, cx| cx.quit()),
+                    .p_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .child(format!("AI 代理策略 · {ai}")),
+                    )
+                    .when(state.revision.is_some() && !self.frame.testing, |el| {
+                        el.child(self.button(
+                            "delay",
+                            0,
+                            "节点测速",
+                            Action::Test { ai: false },
+                            cx,
+                        ))
+                        .child(self.button(
+                            "health",
+                            0,
+                            "AI 健康检查",
+                            Action::Test { ai: true },
+                            cx,
+                        ))
+                    })
+                    .child(self.button("read", 0, "重新读取", Action::Read, cx)),
             )
+            .children(
+                self.frame
+                    .test
+                    .clone()
+                    .map(|text| div().text_sm().child(text)),
+            )
+            .child(div().text_sm().text_color(rgb(p.muted)).child(format!(
+                "{} 个订阅 · 拖动左侧手柄排序    {}",
+                state.rows.len(),
+                if self.busy {
+                    "处理中…"
+                } else {
+                    &self.frame.notice
+                }
+            )))
+            .child(list)
     }
+}
+fn read_frame() -> Option<Frame> {
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .take(LIMIT)
+        .read_line(&mut line)
+        .ok()?;
+    if !line.ends_with('\n') {
+        return None;
+    }
+    serde_json::from_str(&line).ok()
 }
 
 pub fn dispatch() {
@@ -61,37 +300,69 @@ pub fn dispatch() {
     if mode.as_deref() != Some("--serylane-dashboard".as_ref()) {
         return;
     }
-    let mut input = String::new();
-    let parsed = std::io::stdin()
-        .lock()
-        .take(256)
-        .read_line(&mut input)
-        .ok()
-        .and_then(|_| {
-            input
-                .split_whitespace()
-                .map(str::parse::<usize>)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()
-        })
-        .and_then(|v| <[usize; 6]>::try_from(v).ok());
-    let Some(values) = parsed else {
+    let Some(frame) = read_frame() else {
         std::process::exit(2)
     };
-    // Parent owns the write end until this dashboard closes. Exit on host death.
-    std::thread::spawn(|| {
-        let _ = std::io::stdin().read(&mut [0u8]);
+    let (tx, inbox) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        while let Some(frame) = read_frame() {
+            if tx.send(frame).is_err() {
+                break;
+            }
+        }
         std::process::exit(0);
     });
     gpui_platform::application().run(move |cx| {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
-        let bounds = Bounds::centered(None, size(px(440.), px(450.)), cx);
+        let bounds = Bounds::centered(None, size(px(820.), px(690.)), cx);
         let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|_| Dashboard(values)),
+            move |window, cx| {
+                cx.new(|cx| {
+                    cx.spawn_in(window, async move |view, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(80))
+                                .await;
+                            if cx
+                                .update(|window, cx| {
+                                    view.update(cx, |this: &mut Dashboard, cx| {
+                                        if let Ok(frame) = this.inbox.try_recv() {
+                                            this.frame = frame;
+                                            this.busy = false;
+                                            cx.notify();
+                                        }
+                                        if window.is_visible() && window.is_window_active() {
+                                            if this.frame.testing
+                                                && this.last.elapsed() > Duration::from_secs(1)
+                                            {
+                                                this.send(Action::Read, cx);
+                                            }
+                                            if !cx.reduce_motion() {
+                                                cx.notify();
+                                            }
+                                        }
+                                    })
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    Dashboard {
+                        frame,
+                        inbox,
+                        busy: false,
+                        start: Instant::now(),
+                        last: Instant::now(),
+                    }
+                })
+            },
         );
         cx.spawn(async move |cx| {
             if task.await.is_err() {

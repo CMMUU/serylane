@@ -7,6 +7,7 @@ import plistlib
 import shutil
 import subprocess
 import tempfile
+import uuid
 from install import ARCH, OS, ROOT, require, fingerprint, target_payload
 
 VERSION = "0.1.3"
@@ -100,7 +101,7 @@ def windows(work, exe, msi, config):
         Version="{VERSION}" UpgradeCode="03A8135D-1823-4591-827C-9C3A4A79CF61" Scope="perUser">
         <MediaTemplate EmbedCab="yes"/>
         <StandardDirectory Id="LocalAppDataFolder"><Directory Id="INSTALLDIR" Name="SerylaneInstaller-{VERSION}">
-          <Component Id="Wizard" Guid="*">
+          <Component Id="Wizard" Guid="{uuid.uuid5(uuid.NAMESPACE_URL, exe.name)}">
             <File Id="WizardExe" Source="{exe.name}" />
             <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Serylane Preview Installer {VERSION}" Target="[#WizardExe]" />
             <RemoveFolder Id="RemoveDir" On="uninstall"/>

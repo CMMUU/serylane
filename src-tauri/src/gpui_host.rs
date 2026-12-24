@@ -1,5 +1,7 @@
 // Only opt-in hybrid builds know the digest of their packaged companion.
-use crate::{error::AppResult, models::ProfileSource, storage::AppStorage};
+#[cfg(test)]
+use crate::models::ProfileSource;
+use crate::{error::AppResult, storage::AppStorage};
 use sha2::{Digest, Sha256};
 use std::{
     io::Write,
@@ -8,6 +10,7 @@ use std::{
 
 const DIGEST: Option<&str> = option_env!("SERYLANE_DASHBOARD_SHA256");
 
+#[cfg(test)]
 fn summary(storage: &AppStorage) -> AppResult<[usize; 6]> {
     let profiles = storage.list_profiles_in_display_order()?;
     let active = storage.state()?.active_profile_id;
@@ -27,6 +30,197 @@ fn summary(storage: &AppStorage) -> AppResult<[usize; 6]> {
         totals[5] += storage.list_revisions(p.id)?.len();
     }
     Ok(totals)
+}
+
+#[path = "../../src-gpui/src/live_protocol.rs"]
+mod live_protocol;
+use live_protocol::{Action, Frame, Row, State, LIMIT};
+use std::io::{BufRead, BufReader, Read};
+
+fn read_state(app: &tauri::AppHandle, storage: &AppStorage) -> AppResult<State> {
+    let state = storage.state()?;
+    let rows = crate::profile_service::list_subscriptions(app)?
+        .into_iter()
+        .map(|sub| {
+            let p = sub.profile;
+            let remaining = sub.latest_metadata.and_then(|m| m.usage).and_then(|u| {
+                Some(
+                    u.total_bytes?
+                        .saturating_sub(u.upload_bytes?.saturating_add(u.download_bytes?)),
+                )
+            });
+            Row {
+                id: p.id,
+                name: p
+                    .display_name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(128)
+                    .collect(),
+                revision: p.active_revision_id,
+                updated: p.updated_at.timestamp_micros(),
+                nodes: sub.summary.map(|s| s.node_count),
+                remaining,
+                fetched: sub.latest_fetched_at.map(|v| {
+                    v.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M")
+                        .to_string()
+                }),
+                ai: p.openai_policy.enabled,
+            }
+        })
+        .collect();
+    Ok(State {
+        rows,
+        active: state.active_profile_id,
+        revision: state.active_revision_id,
+        mode: storage.settings()?.proxy_mode_revision,
+    })
+}
+
+fn frame(app: &tauri::AppHandle, state: State, notice: &str) -> Frame {
+    let mut testing = false;
+    let test = crate::node_test::status(app)
+        .filter(|s| {
+            s.valid
+                && Some(s.scope.profile_id) == state.active
+                && Some(s.scope.revision_id) == state.revision
+                && s.scope.mode_revision == state.mode
+        })
+        .map(|s| {
+            use crate::node_test::{Kind, Phase};
+            testing = matches!(s.phase, Phase::Running | Phase::Cancelling);
+            let kind = if s.scope.kind == Kind::Ai {
+                "AI 健康检查"
+            } else {
+                "节点测速"
+            };
+            let stage = match s.phase {
+                Phase::Running => "进行中",
+                Phase::Cancelling => "取消中",
+                Phase::Completed => "完成",
+                Phase::Cancelled => "已取消",
+                Phase::Failed => "失败",
+            };
+            let valid = s
+                .nodes
+                .iter()
+                .filter_map(|n| n.delay_ms)
+                .collect::<Vec<_>>();
+            let best = valid
+                .iter()
+                .min()
+                .map(|v| format!("最低 {v} ms"))
+                .unwrap_or_else(|| "暂无延迟数据".into());
+            format!(
+                "{kind} · {stage} · 有效 {}/{} · {best}",
+                valid.len(),
+                s.nodes.len()
+            )
+        });
+    Frame {
+        state,
+        notice: notice.into(),
+        test,
+        testing,
+    }
+}
+
+fn movement(
+    state: &State,
+    id: uuid::Uuid,
+    anchor: uuid::Uuid,
+) -> Option<serylane_profile_order::MoveRequest> {
+    use serylane_profile_order::{Group, MoveRequest, Placement};
+    let ids = state.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let from = ids.iter().position(|v| *v == id)?;
+    let to = ids.iter().position(|v| *v == anchor)?;
+    (from != to).then_some(MoveRequest {
+        move_id: id,
+        anchor_id: anchor,
+        group: Group::Remote,
+        placement: if from < to {
+            Placement::After
+        } else {
+            Placement::Before
+        },
+        expected_visible_ids: ids,
+    })
+}
+
+async fn execute(app: tauri::AppHandle, state: &State, op: Action) -> Option<&'static str> {
+    match op {
+        Action::Read => Some("已读取最新状态"),
+        Action::Move { id, anchor } => {
+            super::reorder_profile(app, movement(state, id, anchor)?)
+                .await
+                .ok()?;
+            Some("已保存订阅顺序")
+        }
+        Action::Activate(id) => {
+            let revision = state.rows.iter().find(|r| r.id == id)?.revision?;
+            super::activate_profile(app, id, Some(revision))
+                .await
+                .ok()?;
+            Some("已选用订阅")
+        }
+        Action::Refresh(id) => {
+            state.rows.iter().find(|r| r.id == id)?;
+            let result = super::refresh_profile(app, id, None, None).await.ok()?;
+            Some(if result.updated {
+                "订阅已更新"
+            } else {
+                "订阅内容无变化"
+            })
+        }
+        Action::Test { ai } => {
+            let (id, rev, mode) = (state.active?, state.revision?, state.mode);
+            if ai {
+                super::start_ai_health_check(app, id, rev, mode)
+                    .await
+                    .ok()?;
+            } else {
+                super::start_node_test(app, id, rev, mode).await.ok()?;
+            }
+            Some("已提交检测")
+        }
+    }
+}
+
+fn serve(
+    app: &tauri::AppHandle,
+    storage: &AppStorage,
+    child: &mut std::process::Child,
+) -> Option<()> {
+    let mut out = child.stdin.take()?;
+    let mut input = BufReader::new(child.stdout.take()?);
+    let mut state = read_state(app, storage).ok()?;
+    let mut notice = "";
+    loop {
+        let reply = serde_json::to_string(&frame(app, state.clone(), notice)).ok()?;
+        if reply.len() >= LIMIT as usize {
+            return None;
+        }
+        writeln!(out, "{reply}").ok()?;
+        let mut line = String::new();
+        input.by_ref().take(512).read_line(&mut line).ok()?;
+        if !line.ends_with('\n') || !crate::lifecycle::PROCESS_LIFECYCLE.admitting() {
+            return None;
+        }
+        let op = serde_json::from_str::<Action>(&line).ok()?;
+        let latest = read_state(app, storage).ok()?;
+        notice = if latest != state && !matches!(op, Action::Read) {
+            "配置已变化，请核对后重试"
+        } else {
+            tauri::async_runtime::block_on(execute(app.clone(), &latest, op))
+                .unwrap_or("操作未完成，请在完整管理界面检查配置和运行状态")
+        };
+        state = read_state(app, storage).ok()?;
+        if !matches!(op, Action::Read) {
+            use tauri::Emitter;
+            let _ = app.emit("gpui-profile-changed", ());
+        }
+    }
 }
 
 fn companion() -> Option<Command> {
@@ -83,21 +277,17 @@ pub fn open(app: tauri::AppHandle, storage: AppStorage) -> bool {
     std::thread::Builder::new()
         .spawn(move || {
             let _ = (|| -> Option<()> {
-                let values = summary(&storage).ok()?;
                 let mut cmd = companion()?;
                 let admission = crate::lifecycle::PROCESS_LIFECYCLE.admission().ok()?;
                 let mut child = cmd
                     .arg("--serylane-dashboard")
                     .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
+                    .stdout(Stdio::piped())
                     .spawn()
                     .ok()?;
                 drop(admission);
-                let data = values.map(|n| n.to_string()).join(" ");
-                let mut pipe = child.stdin.take()?;
-                let _ = writeln!(pipe, "{data}");
+                let _ = serve(&app, &storage, &mut child);
                 let _ = child.wait();
-                drop(pipe);
                 Some(())
             })();
             if !crate::lifecycle::PROCESS_LIFECYCLE.admitting() {

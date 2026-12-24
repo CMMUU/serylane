@@ -3629,6 +3629,7 @@ void listen<boolean>("proxy-stop-finished", event => { void refreshAfterNativeSt
 
 void listen("tun-helper-changed", () => { void refreshRuntimeOnly().catch(() => {}); }).catch(() => {});
 
+void listen("gpui-profile-changed", () => { void refreshBase(); });
 void listen("tray-ai-changed", () => { void refreshBase(); });
 void listen<string>("navigate-view", (event) => {
   if (event.payload === "proxies" || event.payload === "ai-details") {

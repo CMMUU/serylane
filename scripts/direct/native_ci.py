@@ -230,7 +230,8 @@ def launch(root, stable, number, cli):
     frame = root / f"frame-{number}"
     result = root / f"result-{number}"
     env = dict(os.environ, QA_FRAME=str(frame), QA_RESULT=str(result), QA_PASS=str(number),
-               QA_STARTED=str(root / f"pass-{number}"))
+               QA_STARTED=str(root / f"pass-{number}"), QA_ORDER=str(root / "order"),
+               QA_SCREEN=str(ROOT / "isolated-gpui.png"))
     release = root / f"continue-{number}"
     env["QA_CONTINUE"] = str(release)
     try:
