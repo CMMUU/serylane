@@ -209,9 +209,11 @@ def inventory(folder):
 
 def index(folder):
     rows = inventory(folder)
-    (folder / "installers.json").write_text(json.dumps(dict(tag=TAG, version=VERSION,
-        prerelease=True, installers=rows), indent=2)+"\n")
-    (folder / "SHA256SUMS").write_text("".join(f"{r['sha256']}  {r['name']}\n" for r in rows))
+    # Signed bytes must not depend on the host's text-mode newline conversion.
+    catalog = dict(tag=TAG, version=VERSION, prerelease=True, installers=rows)
+    sums = "".join(f"{r['sha256']}  {r['name']}\n" for r in rows)
+    (folder / "installers.json").write_bytes((json.dumps(catalog, indent=2)+"\n").encode("utf-8"))
+    (folder / "SHA256SUMS").write_bytes(sums.encode("ascii"))
 
 
 if __name__ == "__main__":

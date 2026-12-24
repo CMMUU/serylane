@@ -89,6 +89,44 @@ pub(super) fn payloads() -> Result<(PathBuf, Option<tempfile::TempDir>)> {
     Ok((root, embedded))
 }
 
+fn confirm_target(
+    root: &Path,
+    manifests: &[Manifest; 2],
+    selected: PathBuf,
+    confirm: impl FnOnce(&str) -> Result<bool>,
+) -> Result<Option<(PathBuf, Fingerprint, String)>> {
+    check(selected.is_absolute())?;
+    regular(&selected)?.ok_or("missing")?;
+    let target = selected.canonicalize()?;
+    check(!target.starts_with(root.canonicalize()?))?;
+    let f = fingerprint(&target, None)?;
+    let (channel, restore) = identify(&f, manifests)?;
+    let label = if channel == "stable" {
+        "正式版目录（使用原数据）"
+    } else {
+        "独立预览版（隔离数据）"
+    };
+    let action = if restore {
+        "从备份恢复上一个程序"
+    } else {
+        "备份原程序并覆盖为预览版 0.1.3"
+    };
+    let text = format!(
+        "{action}？\n{label}\n{}\n\n请先退出程序及服务。配置数据不会回退。",
+        target.display()
+    );
+    if !confirm(&text)? {
+        return Ok(None);
+    }
+    let op = if restore {
+        format!("restore-{channel}")
+    } else {
+        channel.to_string()
+    };
+    check(fingerprint(&target, None)? == f)?;
+    Ok(Some((target, f, op)))
+}
+
 fn choose() -> Result<Option<&'static str>> {
     let (root, _keep) = payloads()?;
     let manifests = [
@@ -105,37 +143,15 @@ fn choose() -> Result<Option<&'static str>> {
         raw.pop();
     }
     check(!raw.chars().any(char::is_control))?;
-    let selected = PathBuf::from(raw);
-    check(selected.is_absolute())?;
-    regular(&selected)?.ok_or("missing")?;
-    let target = selected.canonicalize()?;
-    check(!target.starts_with(root.canonicalize()?))?;
-    let f = fingerprint(&target, None)?;
-    let (channel, restore) = identify(&f, &manifests)?;
-    let label = if channel == "stable" {
-        "正式版目录（使用原数据）"
-    } else {
-        "独立预览版（隔离数据）"
-    };
-    let action = if restore {
-        "从备份恢复上一个程序"
-    } else {
-        "备份原程序并覆盖为预览版 0.1.3"
-    };
-    let text = format!(
-        "{action}？\n{label}\n{}\n\n请先退出程序及服务。配置数据不会回退。",
-        target.display()
-    );
-    if !dialog("confirm", &text).status()?.success() {
+    let Some((target, f, op)) = confirm_target(&root, &manifests, PathBuf::from(raw), |text| {
+        Ok(dialog("confirm", text).status()?.success())
+    })?
+    else {
         return Ok(None);
-    }
-    let op = if restore {
-        format!("restore-{channel}")
-    } else {
-        channel.to_string()
     };
+    let channel = op.strip_prefix("restore-").unwrap_or(&op);
     #[cfg(target_os = "macos")]
-    if !restore {
+    if !op.starts_with("restore-") {
         let app = root.join(channel).join(if channel == "stable" {
             "Serylane.app"
         } else {
@@ -165,6 +181,66 @@ pub(super) fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coexistence_cancel_restore_and_changed_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("payloads");
+        fs::create_dir(&package).unwrap();
+        let stable = temp.path().join("stable target");
+        let preview = temp.path().join("preview target");
+        fs::write(&stable, b"old stable").unwrap();
+        fs::write(&preview, b"installed preview").unwrap();
+        let make = |channel: &str, old, new| Manifest {
+            identity: [
+                OS.into(),
+                ARCH.into(),
+                channel.into(),
+                env!("CARGO_PKG_VERSION").into(),
+            ],
+            old: vec![old],
+            new,
+            dashboard: None,
+        };
+        let both = [
+            make(
+                "stable",
+                fingerprint(&stable, None).unwrap(),
+                (10, "different".into()),
+            ),
+            make(
+                "preview",
+                (20, "other".into()),
+                fingerprint(&preview, None).unwrap(),
+            ),
+        ];
+        let result = confirm_target(&package, &both, stable.clone(), |message| {
+            assert!(message.contains("正式版目录") && message.contains("stable target"));
+            Ok(false)
+        })
+        .unwrap();
+        assert!(result.is_none());
+        let (_, _, op) = confirm_target(&package, &both, preview.clone(), |message| {
+            assert!(
+                message.contains("独立预览版")
+                    && message.contains("从备份恢复")
+                    && message.contains("preview target")
+            );
+            Ok(true)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(op, "restore-preview");
+        assert_eq!(fs::read(&stable).unwrap(), b"old stable");
+        assert!(
+            confirm_target(&package, &both, stable.clone(), |_| {
+                fs::write(&stable, b"changed while confirming")?;
+                Ok(true)
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&preview).unwrap(), b"installed preview");
+    }
+
     #[test]
     fn exact_unique_channel_only() {
         let make = |channel: &str, id| Manifest {

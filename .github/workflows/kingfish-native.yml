@@ -83,9 +83,8 @@ jobs:
             python scripts/direct/native_ci.py
           fi
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
         with:
-          name: isolated-gpui-${{ matrix.os }}-${{ github.sha }}
+          name: isolated-gpui-${{ matrix.os }}-${{ matrix.installer }}-${{ github.sha }}
           path: isolated-gpui.png
           if-no-files-found: error
           retention-days: 7
@@ -98,7 +97,7 @@ jobs:
 
   distribution:
     needs: native
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '403fd2c24ecbebeedd6a1844627e042fa42d7176'
     strategy:
       fail-fast: false
       matrix:
@@ -182,7 +181,7 @@ jobs:
 
   sign:
     needs: distribution
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '403fd2c24ecbebeedd6a1844627e042fa42d7176'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -237,7 +236,7 @@ jobs:
 
   package:
     needs: sign
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '403fd2c24ecbebeedd6a1844627e042fa42d7176'
     strategy:
       fail-fast: false
       matrix:
@@ -310,7 +309,7 @@ jobs:
 
   catalog:
     needs: package
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '403fd2c24ecbebeedd6a1844627e042fa42d7176'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -343,7 +342,7 @@ jobs:
 
   acceptance:
     needs: catalog
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '403fd2c24ecbebeedd6a1844627e042fa42d7176'
     strategy:
       fail-fast: false
       matrix:

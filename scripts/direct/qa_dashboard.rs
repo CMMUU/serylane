@@ -47,8 +47,8 @@ let handle = gpui::AnyWindowHandle::from(task.await.unwrap());
             }else if pass=="4" {
                 assert_eq!(state.rows[0].id.to_string(),std::fs::read_to_string(std::env::var_os("QA_ORDER").unwrap()).unwrap());
                 assert_eq!(state.rows.iter().find(|r|r.name=="loopback").unwrap().remaining,Some(2048));
-                #[cfg(target_os="linux")]
-                assert!(std::process::Command::new("import").args(["-window","root"]).arg(std::env::var_os("QA_SCREEN").unwrap()).status().unwrap().success());
+                assert!(std::process::Command::new(std::env::var_os("QA_PYTHON").unwrap())
+                    .arg(std::env::var_os("QA_CAPTURE").unwrap()).status().unwrap().success());
             }
             std::fs::write(std::env::var_os("QA_FRAME").unwrap(), b"drawn").unwrap();
             cx.update(|cx|cx.quit());
