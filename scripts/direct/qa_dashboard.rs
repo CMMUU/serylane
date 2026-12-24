@@ -47,8 +47,17 @@ let handle = gpui::AnyWindowHandle::from(task.await.unwrap());
             }else if pass=="4" {
                 assert_eq!(state.rows[0].id.to_string(),std::fs::read_to_string(std::env::var_os("QA_ORDER").unwrap()).unwrap());
                 assert_eq!(state.rows.iter().find(|r|r.name=="loopback").unwrap().remaining,Some(2048));
-                assert!(std::process::Command::new(std::env::var_os("QA_PYTHON").unwrap())
-                    .arg(std::env::var_os("QA_CAPTURE").unwrap()).status().unwrap().success());
+                // Capture from the runner, outside AppImage's loader and PATH.
+                let ready=std::path::PathBuf::from(std::env::var_os("QA_CAPTURE_READY").unwrap());
+                let captured=std::path::PathBuf::from(std::env::var_os("QA_CAPTURE_OK").unwrap());
+                let temp=ready.with_extension("tmp");
+                std::fs::write(&temp,b"readback-ok").unwrap();
+                std::fs::rename(temp,ready).unwrap();
+                for _ in 0..500 {
+                    if captured.exists() {break}
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                }
+                assert_eq!(std::fs::read(captured).unwrap(),b"captured");
             }
             std::fs::write(std::env::var_os("QA_FRAME").unwrap(), b"drawn").unwrap();
             cx.update(|cx|cx.quit());

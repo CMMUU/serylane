@@ -29,10 +29,21 @@ impl Library {
         }
         let file = std::fs::OpenOptions::new()
             .create(true)
-            .append(true)
+            // Windows cannot lock an append-only handle. Never truncate a
+            // session file while another instance may own the lock.
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(path)
             .ok()?;
-        file.try_lock().ok()?;
+        file.try_lock()
+            .map_err(|e| {
+                #[cfg(test)]
+                eprintln!("isolated preview session lock: {e}");
+                #[cfg(not(test))]
+                let _ = e;
+            })
+            .ok()?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -236,6 +247,10 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let db = Library::open(base.path()).unwrap();
         assert!(Library::open(base.path()).is_none());
+        let session = base
+            .path()
+            .join("com.cmmuu.serylane.gpui.preview/.preview-session");
+        assert!(session.is_file());
         let yaml = "proxies: []\nrules: []\n";
         for name in ["one", "two"] {
             let id = db
@@ -278,7 +293,9 @@ mod tests {
         db.apply(&moved.state, Action::Activate(last), None)
             .unwrap();
         drop(db);
+        std::fs::write(&session, b"preserve").unwrap();
         let reopened = Library::open(base.path()).unwrap().state().unwrap();
+        assert_eq!(std::fs::read(session).unwrap(), b"preserve");
         assert_eq!(reopened.active, Some(last));
         assert_eq!(reopened.rows[0].id, last);
         assert!(!base.path().join("com.cmmuu.mihomodesktop").exists());

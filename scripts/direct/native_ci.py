@@ -231,7 +231,7 @@ def launch(root, stable, number, cli):
     result = root / f"result-{number}"
     env = dict(os.environ, QA_FRAME=str(frame), QA_RESULT=str(result), QA_PASS=str(number),
                QA_STARTED=str(root / f"pass-{number}"), QA_ORDER=str(root / "order"),
-               QA_PYTHON=sys.executable, QA_CAPTURE=str(HERE / "qa_capture.py"),
+               QA_CAPTURE_READY=str(root / "ready-4"), QA_CAPTURE_OK=str(root / "captured-4"),
                QA_SCREEN=str(ROOT / "isolated-gpui.png"))
     release = root / f"continue-{number}"
     env["QA_CONTINUE"] = str(release)
@@ -248,6 +248,20 @@ def launch(root, stable, number, cli):
                 require(busy.returncode == 1 and b"Target busy." in busy.stderr)
                 require(proc.poll() is None and fingerprint(stable) == before)
                 print("PASS live stable busy rejection", number, flush=True)
+                if number == 4:
+                    ready = Path(env["QA_CAPTURE_READY"])
+                    while not ready.exists():
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            raise RuntimeError("GPUI restart readback failed before capture")
+                        time.sleep(0.05)
+                    require(ready.read_bytes() == b"readback-ok")
+                    print("PASS GPUI order and quota readback before native screenshot", flush=True)
+                    subprocess.run([sys.executable, HERE / "qa_capture.py"], env=env,
+                                   check=True, timeout=20)
+                    ack = Path(env["QA_CAPTURE_OK"])
+                    temp = ack.with_suffix(".tmp")
+                    temp.write_bytes(b"captured")
+                    temp.rename(ack)
                 release.touch()
                 proc.wait(timeout=120)
             finally:
