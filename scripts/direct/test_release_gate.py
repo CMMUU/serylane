@@ -1,9 +1,11 @@
 """Offline regression checks for signed overlay inputs and restart evidence."""
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import accept_signed as gate
 from accept_signed import check_started_state
 import distribute as dist
 
@@ -23,6 +25,25 @@ class ReleaseGate(unittest.TestCase):
                                injected=True).items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check_started_state(seed, dict(restarted, **{key: value}), live)
+
+    def test_preview_cannot_reuse_a_stable_startup_as_pristine_state(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(gate, "ROOT", Path(temp)):
+            seed, data = Path(temp) / "seed", Path(temp) / "data"
+            seed.mkdir()
+            data.mkdir()
+            old = dict(cleanShutdown=True, updatedAt="2026-12-23T12:00:00Z", activeProfileId="one")
+            live = dict(old, cleanShutdown=False, updatedAt="2026-12-23T12:00:01Z")
+            (seed / "state.json").write_text(json.dumps(old))
+            state = data / "state.json"
+            state.write_text(json.dumps(old))
+            gate.check_data(data)
+            state.write_text(json.dumps(live))
+            gate.check_data(data, old)
+            with self.assertRaisesRegex(ValueError, "state.json"):
+                gate.check_data(data)
+            state.write_text(json.dumps(dict(live, activeProfileId="other")))
+            with self.assertRaises(ValueError):
+                gate.check_data(data, old)
 
     def test_msiexec_image_and_nsis_are_independent(self):
         for arch, suffix in (("x86_64", "x64"), ("aarch64", "arm64")):

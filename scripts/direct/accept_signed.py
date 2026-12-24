@@ -146,7 +146,8 @@ def check_data(data, previous=None):
 
 def launch(target, stable, cli, data):
     # All process control is external to the release and scoped to a new hosted VM.
-    previous = json.loads((data / "state.json").read_bytes()) if stable else None
+    initial_state = (data / "state.json").read_bytes()
+    previous = json.loads(initial_state) if stable else None
     baseline = set(processes())
     with subprocess.Popen(ci.command(target, stable), stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as proc:
@@ -192,6 +193,8 @@ def launch(target, stable, cli, data):
     wait_until(lambda: not any(pid not in baseline and name.startswith("serylane")
                                for pid, name in processes().items()))
     check_data(data, previous)
+    if not stable:
+        require((data / "state.json").read_bytes() == initial_state)
     print("PASS release launch, busy refusal, retained seed", cli[1], flush=True)
 
 
@@ -257,12 +260,14 @@ def main(root):
     require((data / "settings.json").is_file() and (data / "user-rules.json").is_file())
     for preview in previews:
         exercise(package, preview, False, old, data, wizard)
-    exercise(package, old, True, previews[-1], data, wizard)
     prior = previous(root)
     a = prior / "stable" / target_payload(True)
     b = prior / "preview" / target_payload(False)
-    exercise(package, a, True, b, data, wizard, True)
+    # All three previews must leave the pristine seed untouched. Only the
+    # stable host writes cleanShutdown and updatedAt on each startup.
     exercise(package, b, False, a, data, wizard, True)
+    exercise(package, old, True, previews[-1], data, wizard)
+    exercise(package, a, True, b, data, wizard, True)
     print("PASS signed distribution", NAME, os.environ["QA_INSTALLER"], os.environ["GITHUB_SHA"])
 
 

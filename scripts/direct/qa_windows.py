@@ -77,21 +77,27 @@ def capture():
     hwnd, bounds = client_window(pid)
     print("GPUI client bounds", bounds, flush=True)
     # Raise only this disposable QA window. Never interact with system prompts.
+    blocked = rejected = 0
     for _ in range(10):
         require(client_window(pid) == (hwnd, bounds))
         require(user.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040))
         time.sleep(0.35)
         if not unobscured(hwnd, bounds):
+            blocked += 1
             continue
         with ImageGrab.grab(bbox=bounds, all_screens=True) as image:
-            if not dashboard_visible(image) or not unobscured(hwnd, bounds):
+            if not unobscured(hwnd, bounds):
+                blocked += 1
+                continue
+            if not dashboard_visible(image):
+                rejected += 1
                 continue
             require(any(low != high for low, high in image.getextrema()))
             with dest.open("xb") as output:
                 image.save(output, format="PNG")
             print("PASS unobscured GPUI dashboard", flush=True)
             return
-    raise RuntimeError("GPUI client obscured or dashboard regions missing")
+    raise RuntimeError(f"GPUI obscured={blocked}, dashboard regions missing={rejected}")
 
 
 if __name__ == "__main__":

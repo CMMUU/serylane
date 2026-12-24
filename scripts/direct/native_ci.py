@@ -259,7 +259,7 @@ def launch(root, stable, number, cli):
                     env["QA_WINDOW_PID"] = pid.decode("ascii")
                     print("PASS GPUI order and quota readback before native screenshot", flush=True)
                     subprocess.run([sys.executable, HERE / "qa_capture.py"], env=env,
-                                   check=True, timeout=20)
+                                   stdout=sys.stdout, stderr=sys.stderr, check=True, timeout=20)
                     ack = Path(env["QA_CAPTURE_OK"])
                     temp = ack.with_suffix(".tmp")
                     temp.write_bytes(b"captured")
@@ -342,7 +342,11 @@ def main(root):
     require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
     require(fingerprint(data) == initial)
     launch(root, stable, 3, cli)
-    launch(root, stable, 4, cli)
+    if OS == "windows" and ARM:
+        from qa_desktop import restart
+        restart(root, stable, cli)
+    else:
+        launch(root, stable, 4, cli)
     print("PASS ordinary profile native rule validation and two application launches", flush=True)
     print("PASS installed GPUI + management WebView, active subscription, node, history, rules, settings write/restart", flush=True)
 
