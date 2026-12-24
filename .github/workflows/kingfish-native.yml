@@ -69,6 +69,11 @@ jobs:
       - name: Build and read back private format fixtures
         if: matrix.installer == 'default'
         run: python scripts/direct/format_smoke.py
+      - name: Isolated library and guarded runtime diagnostics
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- isolated_preview::tests macos_quick::tests
+      - name: Disposable macOS tray and interaction
+        if: runner.os == 'macOS'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --test macos_tray_native
       - name: Native installation and GUI restart
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -90,3 +95,318 @@ jobs:
           path: seed.tar
           if-no-files-found: error
           retention-days: 3
+
+  distribution:
+    needs: native
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        installer: [default]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 140
+    env:
+      PYTHONUTF8: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      QA_INSTALLER: ${{ matrix.installer }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev xdg-utils libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
+            libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libasound2-dev \
+            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11 squashfs-tools
+      - name: Prepare runner
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
+          rustc -Vv
+          npm ci
+          npm run core:prepare
+          git rev-parse HEAD
+      - name: Build production GPUI companion
+        if: runner.os == 'macOS'
+        run: python scripts/direct/distribute.py dashboard
+      - name: Sign companion before pinning its digest
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash scripts/direct/sign-overlay.sh dashboard
+      - name: Build uninstrumented host and installer with project trust
+        run: python scripts/direct/distribute.py build
+      - name: Verify, sign, notarize and staple both applications
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: bash scripts/direct/sign-overlay.sh bundle
+      - name: Freeze final payload fingerprints
+        run: python scripts/direct/distribute.py pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: overlay-${{ matrix.os }}-${{ github.sha }}
+          path: serylane-gpui-preview-0.1.3-*.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    needs: distribution
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: overlay-*-${{ github.sha }}
+          path: incoming
+          merge-multiple: true
+      - name: Check complete set and prepare locked signer
+        run: |
+          mkdir staging packages
+          test "$(find incoming -type f | wc -l)" -eq 6
+          for suffix in {macos,linux,windows}-{x86_64,aarch64}; do
+            name="serylane-gpui-preview-0.1.3-$suffix"
+            tar xf "incoming/$name.tar" -C staging --no-same-owner
+            test -z "$(find staging -type l -print -quit)"
+            for ch in stable preview; do
+              file="staging/$name/$ch/direct.json"
+              jq -e --arg id "$suffix" --arg ch "$ch" '(.identity[0]+"-"+.identity[1] == $id) and (.identity[2:] == [$ch,"0.1.3"])' "$file"
+              test ! -e "$file.sig"
+            done
+            cp LICENSE scripts/direct/INSTALL.zh-CN.md "staging/$name/"
+          done
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Sign both installation manifests per platform
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          for file in staging/*/{stable,preview}/direct.json; do
+            node_modules/.bin/tauri signer sign "$file" >/dev/null
+          done
+
+      - name: Freeze internal signed manifests
+        run: |
+          mkdir internal
+          for file in staging/*/{stable,preview}/direct.json; do
+            node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json "$file" "$file.sig"
+          done
+          cd staging
+          for name in serylane-*; do tar cf "../internal/$name.tar" "$name"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifests-${{ github.sha }}
+          path: internal/
+          retention-days: 3
+          if-no-files-found: error
+
+  package:
+    needs: sign
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        installer: [default]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 140
+    env:
+      PYTHONUTF8: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      QA_INSTALLER: ${{ matrix.installer }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifests-${{ github.sha }}
+          path: internal
+      - if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          rustup toolchain install 1.100.0 --profile minimal --no-self-update
+          rustup default 1.100.0
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm squashfs-tools
+      - name: Extract matching private archive
+        run: |
+          python - <<'PYTHON'
+          from pathlib import Path
+          import sys,tarfile
+          sys.path.insert(0,"scripts/direct")
+          from distribute import NAME, ci
+          ci.runner()
+          with tarfile.open(Path("internal")/(NAME+".tar")) as src:
+              src.extractall(filter="data")
+          Path(NAME).rename("staged")
+          PYTHON
+      - if: runner.os != 'macOS'
+        run: python scripts/direct/formats.py build staged native-packages
+      - if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: python scripts/direct/formats.py build staged native-packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-format-${{ matrix.os }}-${{ github.sha }}
+          path: native-packages/
+          retention-days: 3
+          if-no-files-found: error
+
+  catalog:
+    needs: package
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-format-*-${{ github.sha }}
+          path: packages
+          merge-multiple: true
+      - name: Enforce complete matrix
+        run: |
+          python scripts/direct/formats.py index packages
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org --replace-registry-host=always
+      - name: Sign all twelve installers and both catalogs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          for file in packages/*; do node_modules/.bin/tauri signer sign "$file" >/dev/null; done
+      - run: python scripts/direct/release_set.py packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-preview-${{ github.sha }}
+          path: packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  acceptance:
+    needs: catalog
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '5edfa2c43aaa1b9d74d3bc10aabf00badea33036'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        installer: [default]
+        include:
+          - os: windows-2025
+            installer: msi
+          - os: windows-11-arm
+            installer: msi
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      PYTHONUTF8: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      QA_INSTALLER: ${{ matrix.installer }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev xdg-utils libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev \
+            libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers libegl1 libasound2-dev \
+            libudev-dev libclang-dev fonts-noto-cjk xvfb xauth libfuse2t64 dbus-x11 squashfs-tools x11-utils rpm cpio
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-preview-${{ github.sha }}
+          path: packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: seed-${{ matrix.os }}-${{ matrix.installer }}-${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: manifests-${{ github.sha }}
+          path: internal
+      - name: Install, relaunch, restore and reinstall signed native wizard
+        env:
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          mv internal/*.tar .
+          mkdir seed
+          tar xf seed.tar -C seed
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1
+            dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" python scripts/direct/accept_signed.py
+          else
+            python scripts/direct/accept_signed.py
+          fi

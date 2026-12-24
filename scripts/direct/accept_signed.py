@@ -1,7 +1,6 @@
 """Black-box acceptance on clean hosted runners. Never linked into the apps."""
 import csv
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,9 +9,10 @@ import signal
 import subprocess
 import tempfile
 import time
-import zipfile
-
-from distribute import NAME, INSTALLER
+import tarfile
+from formats import name, FORMATS, run
+from release_set import check
+from distribute import NAME, INSTALLER, previous
 import native_ci as ci
 from install import OS, ROOT, backup_path, fingerprint, require, target_payload
 from native_gate import invoke_installer, negative_cases
@@ -36,17 +36,45 @@ def check_apple(app, stable):
 
 def extract(root):
     packages = ROOT / "packages"
-    archive = packages / (NAME + ".zip")
-    sums = packages / "SHA256SUMS"
-    verify(sums)
-    verify(archive)
-    require(hashlib.sha256(archive.read_bytes()).hexdigest()+"  "+archive.name in
-            sums.read_text().splitlines())
+    check(packages)
+    # Internal archive is used for tamper tests only. Successful transactions
+    # run the executable from the publicly signed native container.
+    with tarfile.open(ROOT / (NAME+".tar")) as archive:
+        archive.extractall(root, filter="data")
+    files = [packages / name(OS, ci.ARCH, ext) for ext in FORMATS[OS]]
     if OS == "windows":
-        with zipfile.ZipFile(archive) as src:
-            src.extractall(root)
+        exe, msi = files
+        target = root / "image"
+        run("msiexec.exe", "/a", msi, "/qn", f"TARGETDIR={target}")
+        installed, = target.rglob("*.exe")
+        require(installed.read_bytes() == exe.read_bytes())
+        wizard = installed if os.environ["QA_INSTALLER"] == "msi" else exe
+    elif OS == "macos":
+        image, = files
+        run("xcrun", "stapler", "validate", image)
+        run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", image)
+        volume = root / "volume"
+        volume.mkdir()
+        run("hdiutil", "attach", image, "-readonly", "-nobrowse", "-mountpoint", volume)
+        try:
+            app = root / "Serylane Installer.app"
+            run("ditto", volume / app.name, app)
+        finally:
+            run("hdiutil", "detach", volume)
+        run("codesign", "--verify", "--deep", "--strict", app)
+        run("spctl", "--assess", "--type", "execute", app)
+        wizard = app / "Contents/MacOS" / INSTALLER
     else:
-        subprocess.run(["unzip", "-q", archive, "-d", root], check=True)
+        image, deb, rpm = files
+        image.chmod(0o755)
+        run(image, "--appimage-extract", cwd=root, stdout=subprocess.DEVNULL)
+        wizard = root / "squashfs-root/AppRun"
+        run("dpkg-deb", "-x", deb, root / "deb")
+        (root / "rpm").mkdir()
+        run("bash", "-o", "pipefail", "-c", 'rpm2cpio "$1" | cpio -id --quiet', "extract", rpm, cwd=root/"rpm")
+        for fmt in ("deb", "rpm"):
+            installed, = (root / fmt / "opt").glob("*/AppRun")
+            require(fingerprint(installed.parent) == fingerprint(wizard.parent))
     for channel in ("stable", "preview"):
         package = root / NAME / channel
         verify(package / "direct.json")
@@ -59,7 +87,7 @@ def extract(root):
                                               stderr=subprocess.STDOUT, text=True)
             require("TeamIdentifier="+os.environ["APPLE_TEAM_ID"] in details.splitlines())
             require("(runtime)" in details and "Timestamp=" in details)
-    return root / NAME
+    return root / NAME, wizard
 
 
 def processes():
@@ -167,7 +195,7 @@ def launch(target, stable, cli, data):
     print("PASS release launch, busy refusal, retained seed", cli[1], flush=True)
 
 
-def exercise(package, target, stable, other, data):
+def exercise(package, target, stable, other, data, wizard, prior=False):
     channel = "stable" if stable else "preview"
     directory = package / channel
     cli = [directory / INSTALLER, channel, target]
@@ -175,10 +203,11 @@ def exercise(package, target, stable, other, data):
     backup = backup_path(target.with_name("."+target.name+".gpui-013"))
     manifest = json.loads((directory / "direct.json").read_bytes())
     if stable and OS == "windows":
-        require(len(manifest["old"]) == 2)
-        require(len({v[1] for v in manifest["old"]}) == 2)
+        require(len(manifest["old"]) == 3)
+        require(len({v[1] for v in manifest["old"]}) == 3)
     require(before in manifest["old"])
     negative_cases(cli, directory, before, data, saved)
+    cli[0] = wizard
     for cycle in range(2):
         saved = fingerprint(data)
         require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
@@ -201,6 +230,8 @@ def exercise(package, target, stable, other, data):
                                                           "--serylane-update-probe"], timeout=60))
             require(identity == dict(version="0.7.54", identifier="com.cmmuu.mihomodesktop",
                                      os=OS, arch=ci.ARCH))
+        elif prior:
+            require(fingerprint(target) == before)
         else:
             ci.smoke(target)
         print("PASS original restored, coexistence", channel, target.parent.name, cycle, flush=True)
@@ -209,7 +240,7 @@ def exercise(package, target, stable, other, data):
 def main(root):
     data = ci.data_directory()
     require(not data.exists() and not data.is_symlink())
-    package = extract(root)
+    package, wizard = extract(root)
     old, previews = ci.old_packages(root)
     if OS == "macos":
         for asset in [old, *sorted(root.glob("gpui-preview-*/*.zip"))]:
@@ -225,8 +256,13 @@ def main(root):
     shutil.copytree(ROOT / "seed", data, dirs_exist_ok=True)
     require((data / "settings.json").is_file() and (data / "user-rules.json").is_file())
     for preview in previews:
-        exercise(package, preview, False, old, data)
-    exercise(package, old, True, previews[-1], data)
+        exercise(package, preview, False, old, data, wizard)
+    exercise(package, old, True, previews[-1], data, wizard)
+    prior = previous(root)
+    a = prior / "stable" / target_payload(True)
+    b = prior / "preview" / target_payload(False)
+    exercise(package, a, True, b, data, wizard, True)
+    exercise(package, b, False, a, data, wizard, True)
     print("PASS signed distribution", NAME, os.environ["QA_INSTALLER"], os.environ["GITHUB_SHA"])
 
 

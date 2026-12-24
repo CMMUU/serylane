@@ -33,7 +33,7 @@ fn summary(storage: &AppStorage) -> AppResult<[usize; 6]> {
 }
 
 #[path = "../../src-gpui/src/live_protocol.rs"]
-mod live_protocol;
+pub(crate) mod live_protocol;
 use live_protocol::{Action, Frame, Row, State, LIMIT};
 use std::io::{BufRead, BufReader, Read};
 
@@ -126,7 +126,7 @@ fn frame(app: &tauri::AppHandle, state: State, notice: &str) -> Frame {
     }
 }
 
-fn movement(
+pub(crate) fn movement(
     state: &State,
     id: uuid::Uuid,
     anchor: uuid::Uuid,

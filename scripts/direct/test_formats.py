@@ -1,10 +1,36 @@
 from pathlib import Path
+import json
+import subprocess
 import tempfile
 import unittest
-from formats import ARCHES, FORMATS, inventory, name
+from formats import ARCHES, FORMATS, inventory, name, index, ROOT
+from release_set import check
 
 
 class Formats(unittest.TestCase):
+    def test_signed_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "packages"
+            root.mkdir()
+            for system, formats in FORMATS.items():
+                for arch in ARCHES:
+                    for ext in formats:
+                        path = root / name(system, arch, ext)
+                        path.write_bytes(path.name.encode())
+            index(root)
+            files = sorted(root.iterdir())
+            lines = subprocess.check_output(["node", ROOT / "scripts/sign-update-fixture.mjs", *files]).splitlines()
+            self.assertEqual(len(files), len(lines))
+            for file, line in zip(files, lines):
+                signed = json.loads(line)
+                (root / (file.name+".sig")).write_text(signed["signature"])
+            config = Path(tmp) / "config.json"
+            config.write_text(json.dumps({"plugins":{"updater":{"pubkey":signed["pubkey"]}}}))
+            self.assertEqual(len(check(root, config)), 28)
+            path.write_bytes(b"modified")
+            with self.assertRaises(subprocess.CalledProcessError):
+                check(root, config)
+
     def test_exact_set(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

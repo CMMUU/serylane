@@ -4,6 +4,8 @@ mod app_update;
 mod appearance;
 mod binary_probe;
 mod gpui_host;
+#[cfg(any(test, feature = "isolated-preview"))]
+pub mod isolated_preview;
 mod capabilities;
 mod config;
 mod connection_feedback;

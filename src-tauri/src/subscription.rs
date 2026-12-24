@@ -429,7 +429,7 @@ impl SubscriptionFetcher {
         Self::with_running_proxy(None)
     }
 
-    fn with_running_proxy(port: Option<u16>) -> AppResult<Self> {
+    pub(crate) fn with_running_proxy(port: Option<u16>) -> AppResult<Self> {
         let mut builder = reqwest::Client::builder().no_proxy();
         if let Some(port) = port {
             // Never fall back to direct access after the selected core fails.

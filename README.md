@@ -1,5 +1,7 @@
 # Serylane <img src="assets/brand/app-icon-128.png" width="48" height="48" align="left" hspace="12" alt="">
 
+[GPUI Preview 0.1.3 development branch](scripts/direct/README.md) includes native overlay installers and an isolated subscription library. It does not change the stable download or update channel.
+
 **Open-source Mihomo desktop proxy client for Windows, macOS, and Linux.**
 
 [![Latest GitHub release](https://img.shields.io/github/v/release/CMMUU/serylane?label=release&logo=github&color=2563eb)](https://github.com/CMMUU/serylane/releases/latest)

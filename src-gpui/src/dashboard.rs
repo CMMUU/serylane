@@ -1,4 +1,7 @@
 // The verified host owns profile storage, network access and lifecycle checks.
+#[cfg(feature = "live-preview")]
+use serylane_lib::isolated_preview as live_protocol;
+#[cfg(not(feature = "live-preview"))]
 #[path = "live_protocol.rs"]
 mod live_protocol;
 use gpui::{prelude::*, *};
@@ -21,7 +24,9 @@ impl Render for Drag {
     }
 }
 
+type Local = std::sync::mpsc::SyncSender<(Action, Option<String>)>;
 struct Dashboard {
+    local: Option<Local>,
     frame: Frame,
     busy: bool,
     start: Instant,
@@ -35,7 +40,11 @@ impl Dashboard {
         }
         self.busy = true;
         self.last = Instant::now();
-        if writeln!(
+        if let Some(local) = &self.local {
+            if local.try_send((action, None)).is_err() {
+                cx.quit()
+            }
+        } else if writeln!(
             std::io::stdout().lock(),
             "{}",
             serde_json::to_string(&action).unwrap()
@@ -74,6 +83,7 @@ impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Theme::Light.colors();
         let state = &self.frame.state;
+        let isolated = self.local.is_some();
         let active = state.rows.iter().find(|r| Some(r.id) == state.active);
         let name = active
             .map(|r| r.name.clone())
@@ -189,7 +199,11 @@ impl Render for Dashboard {
             )));
         }
         if state.rows.is_empty() {
-            list = list.child(div().p_4().child("暂无远程订阅，请在完整管理中添加。"));
+            list = list.child(div().p_4().child(if isolated {
+                "请复制 HTTPS 订阅地址，再点击右上角导入。只保存在独立预览库。"
+            } else {
+                "暂无远程订阅，请在完整管理中添加。"
+            }));
         }
         div()
             .size_full()
@@ -208,20 +222,55 @@ impl Render for Dashboard {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
-                            .child("Serylane   /   订阅"),
+                            .child(if isolated {
+                                "Serylane   /   独立订阅库"
+                            } else {
+                                "Serylane   /   订阅"
+                            }),
                     )
-                    .child(
-                        div()
-                            .id("manage")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(p.accent))
-                            .text_color(rgb(0xffffff))
-                            .child("完整管理 · 节点、AI 代理与设置  →")
-                            .on_click(|_, _, cx| cx.quit()),
-                    ),
+                    .when(isolated, |el| {
+                        el.child(
+                            div()
+                                .id("paste")
+                                .cursor_pointer()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(rgb(p.accent))
+                                .text_color(rgb(0xffffff))
+                                .child("从剪贴板导入 HTTPS 订阅")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.busy {
+                                        return;
+                                    }
+                                    if let Some(text) =
+                                        cx.read_from_clipboard().and_then(|item| item.text())
+                                    {
+                                        if let Some(local) = &this.local {
+                                            this.busy =
+                                                local.try_send((Action::Read, Some(text))).is_ok();
+                                        }
+                                    } else {
+                                        this.frame.notice = "剪贴板没有文本".into()
+                                    }
+                                    cx.notify()
+                                })),
+                        )
+                    })
+                    .when(!isolated, |el| {
+                        el.child(
+                            div()
+                                .id("manage")
+                                .cursor_pointer()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .bg(rgb(p.accent))
+                                .text_color(rgb(0xffffff))
+                                .child("完整管理 · 节点、AI 代理与设置  →")
+                                .on_click(|_, _, cx| cx.quit()),
+                        )
+                    }),
             )
             .child(hero)
             .child(
@@ -232,28 +281,30 @@ impl Render for Dashboard {
                     .bg(rgb(p.panel))
                     .rounded_lg()
                     .p_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .child(format!("AI 代理策略 · {ai}")),
+                    .child(div().flex_1().text_sm().child(if isolated {
+                        "仅管理独立订阅 · 节点测速与 AI 代理请在正式宿主中使用".into()
+                    } else {
+                        format!("AI 代理策略 · {ai}")
+                    }))
+                    .when(
+                        !isolated && state.revision.is_some() && !self.frame.testing,
+                        |el| {
+                            el.child(self.button(
+                                "delay",
+                                0,
+                                "节点测速",
+                                Action::Test { ai: false },
+                                cx,
+                            ))
+                            .child(self.button(
+                                "health",
+                                0,
+                                "AI 健康检查",
+                                Action::Test { ai: true },
+                                cx,
+                            ))
+                        },
                     )
-                    .when(state.revision.is_some() && !self.frame.testing, |el| {
-                        el.child(self.button(
-                            "delay",
-                            0,
-                            "节点测速",
-                            Action::Test { ai: false },
-                            cx,
-                        ))
-                        .child(self.button(
-                            "health",
-                            0,
-                            "AI 健康检查",
-                            Action::Test { ai: true },
-                            cx,
-                        ))
-                    })
                     .child(self.button("read", 0, "重新读取", Action::Read, cx)),
             )
             .children(
@@ -298,6 +349,32 @@ pub fn dispatch() {
         std::process::exit(0);
     }
     if mode.as_deref() != Some("--serylane-dashboard".as_ref()) {
+        #[cfg(feature = "live-preview")]
+        if mode.is_none() || !cfg!(feature = "qa-smoke") {
+            let Some(library) =
+                dirs::data_dir().and_then(|base| live_protocol::Library::open(&base))
+            else {
+                std::process::exit(1)
+            };
+            let Some(frame) = library.read() else {
+                std::process::exit(1)
+            };
+            let (tx, inbox) = std::sync::mpsc::sync_channel(1);
+            let (sender, commands) = std::sync::mpsc::sync_channel(1);
+            let mut state = frame.state.clone();
+            std::thread::spawn(move || {
+                while let Ok((op, import)) = commands.recv() {
+                    let Some(next) = library.apply(&state, op, import) else {
+                        std::process::exit(1)
+                    };
+                    state = next.state.clone();
+                    if tx.send(next).is_err() {
+                        break;
+                    }
+                }
+            });
+            launch(frame, inbox, Some(sender))
+        }
         return;
     }
     let Some(frame) = read_frame() else {
@@ -312,6 +389,9 @@ pub fn dispatch() {
         }
         std::process::exit(0);
     });
+    launch(frame, inbox, None)
+}
+fn launch(frame: Frame, inbox: std::sync::mpsc::Receiver<Frame>, local: Option<Local>) -> ! {
     gpui_platform::application().run(move |cx| {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         let bounds = Bounds::centered(None, size(px(820.), px(690.)), cx);
@@ -355,6 +435,7 @@ pub fn dispatch() {
                     })
                     .detach();
                     Dashboard {
+                        local,
                         frame,
                         inbox,
                         busy: false,

@@ -267,6 +267,18 @@ def main(root):
     require(not data.exists() and not data.is_symlink())
     old, previews = old_packages(root)
     package, stable, previews = candidate(root, old, previews)
+    from distribute import previous
+    previous_root = previous(root)
+    previous_targets = {}
+    for channel in ("stable", "preview"):
+        path = package / channel / "direct.json"
+        m = json.loads(path.read_bytes())
+        target = previous_root / channel / target_payload(channel == "stable")
+        previous_targets[channel] = target
+        old_digest = fingerprint(target)
+        require(old_digest not in m["old"] and old_digest != m["new"])
+        m["old"].append(old_digest)
+        path.write_text(json.dumps(m))
     identity = json.loads(subprocess.check_output([*command(stable, True), "--serylane-update-probe"], timeout=60))
     require(identity == dict(version="0.7.54", identifier="com.cmmuu.mihomodesktop", os=OS, arch=ARCH))
     for binary in previews:
@@ -278,6 +290,14 @@ def main(root):
     if data.exists():
         require(not data.is_symlink() and all(p.name == "install-language" for p in data.iterdir()))
     shutil.copytree(root / "seed", data, dirs_exist_ok=True)
+    for channel in ("preview", "stable"):
+        target = previous_targets[channel]
+        other = previous_targets["preview" if channel == "stable" else "stable"]
+        before = fingerprint(target)
+        cli = upgrade(root, package, target, channel == "stable", other, data)
+        invoke_installer([cli[0], "restore-" + channel, target], success=True)
+        require(fingerprint(target) == before)
+        print("PASS 0.1.2 installed overlay upgrade and restore", channel, flush=True)
     for binary in previews:
         upgrade(root, package, binary, False, stable, data)
         smoke(binary)

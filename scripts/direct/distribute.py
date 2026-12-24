@@ -12,8 +12,7 @@ import zipfile
 import native_ci as ci
 from install import ARCH, OS, ROOT, PREVIEW, fingerprint, probe, require, target_payload
 
-FEATURES = ("--features", "fixture-display,fixture-backup,subscription-owned-readback,"
-            "fixture-app-update,fixture-core-metadata")
+FEATURES = ("--features", "live-preview")
 EXT = ".exe" if OS == "windows" else ""
 INSTALLER = "Serylane-Install" + EXT
 DASH = ROOT / "src-gpui/target/release" / (PREVIEW + EXT)

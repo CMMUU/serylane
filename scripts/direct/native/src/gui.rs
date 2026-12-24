@@ -69,7 +69,7 @@ fn identify<'a>(f: &Fingerprint, manifests: &'a [Manifest; 2]) -> Result<(&'a st
     Ok((&found.identity[2], found.new == *f))
 }
 
-fn choose() -> Result<Option<&'static str>> {
+pub(super) fn payloads() -> Result<(PathBuf, Option<tempfile::TempDir>)> {
     let exe = env::current_exe()?;
     let dir = exe.parent().ok_or("package")?;
     let root = if OS == "macos" {
@@ -84,6 +84,13 @@ fn choose() -> Result<Option<&'static str>> {
         .as_ref()
         .map(|t| t.path().to_owned())
         .unwrap_or(root);
+    #[cfg(not(windows))]
+    let embedded = None;
+    Ok((root, embedded))
+}
+
+fn choose() -> Result<Option<&'static str>> {
+    let (root, _keep) = payloads()?;
     let manifests = [
         manifest(&root.join("stable"), "stable")?,
         manifest(&root.join("preview"), "preview")?,
@@ -102,7 +109,7 @@ fn choose() -> Result<Option<&'static str>> {
     check(selected.is_absolute())?;
     regular(&selected)?.ok_or("missing")?;
     let target = selected.canonicalize()?;
-    check(!target.starts_with(dir.canonicalize()?) && !target.starts_with(root.canonicalize()?))?;
+    check(!target.starts_with(root.canonicalize()?))?;
     let f = fingerprint(&target, None)?;
     let (channel, restore) = identify(&f, &manifests)?;
     let label = if channel == "stable" {

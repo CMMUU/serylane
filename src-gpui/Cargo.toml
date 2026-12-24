@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 
 [features]
 default = []
+live-preview = ["dep:serylane", "dep:dirs"]
 qa-smoke = []
 fixture-display = ["dep:serylane-config-preview", "dep:serde_yaml"]
 fixture-backup = ["dep:serylane-backup-preview-display"]
@@ -17,6 +18,8 @@ fixture-app-update = ["dep:serylane-app-update-display-fixture"]
 fixture-core-metadata = ["dep:serylane-core-metadata-preflight"]
 
 [dependencies]
+serylane = { path = "../src-tauri", optional = true, features = ["isolated-preview"] }
+dirs = { version = "6", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serylane-core-metadata-preflight = { path = "core-metadata-model", version = "=0.1.0", optional = true }

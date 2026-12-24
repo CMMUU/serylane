@@ -308,7 +308,17 @@ fn install() -> Result<&'static str> {
         .map_err(|_| "usage")?;
     let channel = channel.to_str().ok_or("usage")?;
     let root = env::current_exe()?.parent().ok_or("package")?.to_owned();
-    apply(&root, channel, Path::new(&path), None)
+    let (bundle, _keep) = gui::payloads()?;
+    if bundle.is_dir() {
+        apply(
+            &bundle.join(channel.strip_prefix("restore-").unwrap_or(channel)),
+            channel,
+            Path::new(&path),
+            None,
+        )
+    } else {
+        apply(&root, channel, Path::new(&path), None)
+    }
 }
 fn apply(
     root: &Path,
