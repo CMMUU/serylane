@@ -3632,7 +3632,16 @@ void listen<boolean>("proxy-stop-finished", event => { void refreshAfterNativeSt
 
 void listen("tun-helper-changed", () => { void refreshRuntimeOnly().catch(() => {}); }).catch(() => {});
 
+void listen("tray-ai-changed", () => { void refreshBase(); });
 void listen<string>("navigate-view", (event) => {
+  if (event.payload === "proxies" || event.payload === "ai-details") {
+    navigate("proxies");
+    const revision = viewNavigationRevision;
+    void refreshBase().then(() => {
+      if (event.payload === "ai-details" && store.view === "proxies" && revision === viewNavigationRevision) showCurrentAiNode();
+    });
+    return;
+  }
   if (event.payload === "overview" || event.payload === "routing") navigate(event.payload);
 });
 

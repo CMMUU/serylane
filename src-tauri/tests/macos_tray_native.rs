@@ -426,6 +426,46 @@ fn check_menu(mtm: objc2::MainThreadMarker) {
         menu.performActionForItemAtIndex(menu.indexOfItem(item));
     };
 
+    let ai = row(AI).submenu().unwrap();
+    assert!(!row(LATENCY).isEnabled());
+    assert!(row(AI_ALT).isAlternate());
+    assert_eq!(
+        row(AI_ALT).keyEquivalentModifierMask(),
+        objc2_app_kit::NSEventModifierFlags::Option
+    );
+    let id = uuid::Uuid::new_v4();
+    update_quick(
+        mtm,
+        Quick {
+            token: id,
+            node: "当前节点 · Tokyo".into(),
+            latency: "延迟 · 38 ms".into(),
+            can_test: true,
+            can_scan: true,
+            can_check: true,
+            can_disable: true,
+            ..Default::default()
+        },
+    );
+    assert!(row(NODE).title().to_string().contains("Tokyo"));
+    assert!(row(LATENCY).title().to_string().contains("38 ms"));
+    click(&menu, &row(LATENCY));
+    click(&menu, &row(AI_ALT));
+    for tag in [AI_SCAN, AI_CHECK, AI_DETAILS, AI_DISABLE] {
+        click(&ai, &ai.itemWithTag(tag).unwrap());
+    }
+    assert_eq!(
+        take(6),
+        [
+            Action::Quick(Operation::Test, id),
+            Action::Quick(Operation::Scan, id),
+            Action::Quick(Operation::Scan, id),
+            Action::Quick(Operation::Check, id),
+            Action::OpenAi(true),
+            Action::Quick(Operation::Disable, id)
+        ]
+    );
+    update_quick(mtm, Quick::default());
     delegate.menuNeedsUpdate(&menu);
     delegate.menuWillOpen(&menu);
     assert!(is_visible());
@@ -744,6 +784,13 @@ fn check_relay_frame(mtm: objc2::MainThreadMarker, sample: macos_menu_panel::Tra
                 .title()
                 .to_string()
                 .contains(&i18n::text("已关闭")));
+            assert_eq!(
+                menu.itemWithTag(macos_menu_panel::LATENCY)
+                    .unwrap()
+                    .title()
+                    .to_string(),
+                "37 ms"
+            );
             let open = menu.itemWithTag(OPEN).unwrap();
             assert_eq!(open.title().to_string(), "Open main window");
             menu.performActionForItemAtIndex(menu.indexOfItem(&open));
@@ -774,6 +821,10 @@ fn check_menu_relay() {
     let previous_locale = i18n::active();
     i18n::activate(i18n::resolve_preference("en"));
     menu.refresh_locale();
+    menu.set_quick(macos_menu_panel::Quick {
+        latency: "37 ms".into(),
+        ..Default::default()
+    });
     menu.update_controls(Controls {
         serial: 7,
         action_serial: 3,
