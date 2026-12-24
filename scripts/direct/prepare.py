@@ -16,7 +16,7 @@ def prepare(channel, output, candidate, baselines, dashboard=None):
     output.mkdir(mode=0o700)
     dest = output / target_payload(stable)
     (shutil.copytree if candidate.is_dir() else shutil.copy2)(candidate, dest)
-    manifest = dict(identity=[OS, ARCH, channel, "0.1.2"], old=old, new=fingerprint(dest))
+    manifest = dict(identity=[OS, ARCH, channel, "0.1.3"], old=old, new=fingerprint(dest))
     require(manifest["new"] not in old)
     if dashboard:
         digest = hashlib.sha256(dashboard.read_bytes()).hexdigest()

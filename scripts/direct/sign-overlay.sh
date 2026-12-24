@@ -27,6 +27,22 @@ sign_binary() {
   grep -Fq '(runtime)' <<< "$details"
   grep -q '^Timestamp=' <<< "$details"
 }
+if [[ $1 == installer ]]; then
+  app=$2
+  image=$3
+  sign_binary "$app"
+  hdiutil create -format UDZO -srcfolder "$(dirname "$app")" "$image"
+  codesign --force --keychain "$chain" --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$image"
+  codesign --verify --strict "$image"
+  printf '%s' "$APPLE_API_KEY_P8" > "$work/notary.p8"
+  xcrun notarytool submit "$image" --wait --timeout 30m --key "$work/notary.p8" \
+    --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --output-format json > "$work/status.json"
+  jq -e '.status == "Accepted"' "$work/status.json"
+  xcrun stapler staple "$image"
+  xcrun stapler validate "$image"
+  spctl --assess --type open --context context:primary-signature -vv "$image"
+  exit 0
+fi
 if [[ $1 == dashboard ]]; then
   sign_binary src-gpui/target/release/serylane-gpui-preview
   exit 0

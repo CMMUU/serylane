@@ -42,7 +42,7 @@ def main():
             else:
                 raise AssertionError("busy")
         assert tx.fingerprint(dest) == old
-        backup = dest.with_name("." + dest.name + ".gpui-012") / "previous"
+        backup = dest.with_name("." + dest.name + ".gpui-013") / "previous"
         with patch.object(tx.subprocess, "check_output", return_value=b"isolated\n"):
             with patch.object(tx, "probe", side_effect=RuntimeError("probe failure")):
                 try:

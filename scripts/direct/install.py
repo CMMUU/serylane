@@ -112,9 +112,9 @@ def probe(target, stable):
     if stable:
         require(json.loads(run("--serylane-update-probe")) == {
             "version": "0.7.54", "identifier": "com.cmmuu.mihomodesktop", "os": OS, "arch": ARCH})
-        require(run("--serylane-dashboard-probe") == b"serylane-0.7.54 gpui-0.1.2")
+        require(run("--serylane-dashboard-probe") == b"serylane-0.7.54 gpui-0.1.3")
     else:
-        require(run("--serylane-update-probe") == f"gpui-0.1.2 {OS} {ARCH}".encode())
+        require(run("--serylane-update-probe") == f"gpui-0.1.3 {OS} {ARCH}".encode())
 
 
 def replace(src, dst):
@@ -136,7 +136,7 @@ def backup_path(work):
 
 def install(target, package, manifest, channel):
     stable = channel == "stable"
-    require([OS, ARCH, channel, "0.1.2"] == manifest["identity"])
+    require([OS, ARCH, channel, "0.1.3"] == manifest["identity"])
     require(ARCH in ("aarch64", "x86_64"))
     target = target.parent.resolve(strict=True) / target.name
     require(not target.is_symlink())
@@ -146,7 +146,7 @@ def install(target, package, manifest, channel):
         require(target.name.lower() == (STABLE if stable else PREVIEW) + ".exe")
     else:
         require(target.suffix == ".AppImage" if stable else target.name == PREVIEW)
-    work = target.with_name("." + target.name + ".gpui-012")
+    work = target.with_name("." + target.name + ".gpui-013")
     backup = backup_path(work)
     old, new = manifest["old"], manifest["new"]
     require(new not in old)

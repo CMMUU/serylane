@@ -14,7 +14,7 @@ NAME = "Serylane GPUI Preview"
 BINARY = "serylane-gpui-preview" + (".exe" if sys.platform == "win32" else "")
 IDENTIFIER = "com.cmmuu.serylane.gpui.preview"
 OUT = Path("target/preview")
-ARCHIVE = OUT / f"{Path(BINARY).stem}-0.1.2-{sys.platform}-{platform.machine()}.zip"
+ARCHIVE = OUT / f"{Path(BINARY).stem}-0.1.3-{sys.platform}-{platform.machine()}.zip"
 
 
 def package():
@@ -28,8 +28,8 @@ def package():
             executable.parent.mkdir(parents=True)
             info = dict(CFBundleName=NAME, CFBundleDisplayName=NAME,
                         CFBundleIdentifier=IDENTIFIER, CFBundleExecutable=BINARY,
-                        CFBundlePackageType="APPL", CFBundleShortVersionString="0.1.2",
-                        CFBundleVersion="3", NSHighResolutionCapable=True)
+                        CFBundlePackageType="APPL", CFBundleShortVersionString="0.1.3",
+                        CFBundleVersion="4", NSHighResolutionCapable=True)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         shutil.copy2(Path("target/release") / BINARY, executable)
         if sys.platform == "darwin":

@@ -5,7 +5,7 @@ import shutil
 import sys
 
 if (os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or
-        os.environ.get("GITHUB_REF") != "refs/heads/qa/kingfish-native-012"):
+        os.environ.get("GITHUB_REF") != "refs/heads/dev/preview-native-formats"):
     sys.exit(2)
 root = Path(os.environ["QA_ROOT"]).resolve()
 root.relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())

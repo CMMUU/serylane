@@ -28,7 +28,7 @@ def runner():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and
             os.environ.get("GITHUB_REPOSITORY") == "CMMUU/serylane" and
             os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
-            os.environ.get("GITHUB_REF") == "refs/heads/qa/kingfish-native-012")
+            os.environ.get("GITHUB_REF") == "refs/heads/dev/preview-native-formats")
     require(ARCH in ("aarch64", "x86_64"))
     require(os.environ["RUNNER_ARCH"] == ("ARM64" if ARM else "X64"))
 
@@ -212,7 +212,7 @@ def upgrade(root, package, target, stable, other, data):
         else:
             raise AssertionError("missing failure")
     require(fingerprint(target) == before and fingerprint(data) == saved)
-    backup = tx.backup_path(target.with_name("."+target.name+".gpui-012"))
+    backup = tx.backup_path(target.with_name("."+target.name+".gpui-013"))
     # First use the regular user path from an intact installation.
     require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
     require(fingerprint(backup) == before and fingerprint(target) == manifest["new"])
@@ -296,7 +296,7 @@ def main(root):
     require(values["manualOutbound"] is not None)
     values["manualOutbound"] = None
     settings.write_text(json.dumps(values), encoding="utf-8")
-    backup = tx.backup_path(stable.with_name("." + stable.name + ".gpui-012"))
+    backup = tx.backup_path(stable.with_name("." + stable.name + ".gpui-013"))
     tx.replace(stable, backup.with_name("legacy-tested"))
     tx.replace(backup, stable)
     require(fingerprint(stable) in json.loads((package / "stable/direct.json").read_bytes())["old"])

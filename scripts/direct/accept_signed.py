@@ -172,7 +172,7 @@ def exercise(package, target, stable, other, data):
     directory = package / channel
     cli = [directory / INSTALLER, channel, target]
     before, untouched, saved = map(fingerprint, (target, other, data))
-    backup = backup_path(target.with_name("."+target.name+".gpui-012"))
+    backup = backup_path(target.with_name("."+target.name+".gpui-013"))
     manifest = json.loads((directory / "direct.json").read_bytes())
     if stable and OS == "windows":
         require(len(manifest["old"]) == 2)

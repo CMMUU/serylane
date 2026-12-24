@@ -78,5 +78,29 @@
   "serylane-gpui-preview-0.1.1-win32-ARM64.zip": {
     "digest": "sha256:7483a85fb4442890175b12996063da73df65da8297f31fa9717cc6751b2a7f8d",
     "size": 4784270
+  },
+  "serylane-gpui-preview-0.1.2-linux-aarch64.zip": {
+    "digest": "sha256:3de2dc0ba47036b7c46fa63cbc1414418e6cfe836805db8b4897eaa0a3c6fa7d",
+    "size": 139969927
+  },
+  "serylane-gpui-preview-0.1.2-linux-x86_64.zip": {
+    "digest": "sha256:9484358177bb1f9ee1929d64a63e2f8a29358c8d08da011fece289617cba66ad",
+    "size": 143117586
+  },
+  "serylane-gpui-preview-0.1.2-macos-aarch64.zip": {
+    "digest": "sha256:aa5480f070180958f8c0b296d188ea0f9796714430a7bebd45b25a0880f07ee8",
+    "size": 39420459
+  },
+  "serylane-gpui-preview-0.1.2-macos-x86_64.zip": {
+    "digest": "sha256:904a101dd86d2659500fea9cbb8e9292929add7028d588841b23c04fea7f128e",
+    "size": 42523621
+  },
+  "serylane-gpui-preview-0.1.2-windows-aarch64.zip": {
+    "digest": "sha256:3d3076bedc6c08ea69424b842b6c08a35c39fb6451abdab2daa8038e8af57795",
+    "size": 18785458
+  },
+  "serylane-gpui-preview-0.1.2-windows-x86_64.zip": {
+    "digest": "sha256:4e20de44aaefa38f4271516c13c3e920ca382d47dea5ae1da8c569eea53bfc05",
+    "size": 20242909
   }
 }

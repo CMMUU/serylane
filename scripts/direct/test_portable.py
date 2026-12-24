@@ -43,12 +43,12 @@ def exercise(root, stable, tag):
         line = ('if [ "$1" = "--appimage-extract-and-run" ]; then shift; fi\ncase "$1" in\n--serylane-update-probe) echo \''
                 + json.dumps(dict(identifier="com.cmmuu.mihomodesktop", os=tx.OS,
                                   arch=tx.ARCH, version="0.7.54"))
-                + "';;\n--serylane-dashboard-probe) echo 'serylane-0.7.54 gpui-0.1.2';;\nesac"
-                if stable else f"echo 'gpui-0.1.2 {tx.OS} {tx.ARCH}'")
+                + "';;\n--serylane-dashboard-probe) echo 'serylane-0.7.54 gpui-0.1.3';;\nesac"
+                if stable else f"echo 'gpui-0.1.3 {tx.OS} {tx.ARCH}'")
         payload.write_text("#!/bin/sh\n"+line+"\n")
         payload.chmod(0o700)
         old = tx.fingerprint(target)
-        manifest = dict(identity=[tx.OS, tx.ARCH, channel, "0.1.2"], old=[old],
+        manifest = dict(identity=[tx.OS, tx.ARCH, channel, "0.1.3"], old=[old],
                         new=tx.fingerprint(payload))
         if tx.OS == "windows" and stable:
             digest = hashlib.sha256(b"test").hexdigest()

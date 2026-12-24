@@ -1,4 +1,6 @@
 //! A manual installer. No network, user-data location or runtime key override.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod gui;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
@@ -233,9 +235,9 @@ fn probe(target: &Path, stable: bool) -> Result<()> {
             serde_json::from_str::<serde_json::Value>(&raw)?
                 == serde_json::json!({"identifier":"com.cmmuu.mihomodesktop","os":OS,"arch":ARCH,"version":"0.7.54"}),
         )?;
-        check(run("--serylane-dashboard-probe")? == "serylane-0.7.54 gpui-0.1.2")
+        check(run("--serylane-dashboard-probe")? == "serylane-0.7.54 gpui-0.1.3")
     } else {
-        check(raw == format!("gpui-0.1.2 {OS} {ARCH}"))
+        check(raw == format!("gpui-0.1.3 {OS} {ARCH}"))
     }
 }
 fn rename(a: &Path, b: &Path) -> Result<()> {
@@ -305,6 +307,15 @@ fn install() -> Result<&'static str> {
         .try_into()
         .map_err(|_| "usage")?;
     let channel = channel.to_str().ok_or("usage")?;
+    let root = env::current_exe()?.parent().ok_or("package")?.to_owned();
+    apply(&root, channel, Path::new(&path), None)
+}
+fn apply(
+    root: &Path,
+    channel: &str,
+    path: &Path,
+    confirmed: Option<&Fingerprint>,
+) -> Result<&'static str> {
     check(
         matches!(
             channel,
@@ -314,8 +325,7 @@ fn install() -> Result<&'static str> {
     let restore = channel.starts_with("restore-");
     let channel = channel.strip_prefix("restore-").unwrap_or(channel);
     let stable = channel == "stable";
-    let root = env::current_exe()?.parent().ok_or("package")?.to_owned();
-    let m = manifest(&root, channel)?;
+    let m = manifest(root, channel)?;
     eprintln!("Verified signed installation manifest.");
     let path = env::current_dir()?.join(path);
     let name = path.file_name().and_then(|x| x.to_str()).ok_or("name")?;
@@ -336,8 +346,14 @@ fn install() -> Result<&'static str> {
         _ if stable => name.ends_with(".AppImage"),
         _ => name == payload,
     })?;
-    let work = parent.join(format!(".{name}.gpui-012"));
+    let work = parent.join(format!(".{name}.gpui-013"));
+    if let Some(expected) = confirmed {
+        check(fingerprint(&target, None)? == *expected)?;
+    }
     let _lock = lock(&work)?;
+    if let Some(expected) = confirmed {
+        check(fingerprint(&target, None)? == *expected)?;
+    }
     let backup = work.join(if EXE_SUFFIX.is_empty() {
         "previous"
     } else {
@@ -355,6 +371,7 @@ fn install() -> Result<&'static str> {
         }
     }
     let current = fingerprint(&target, None)?;
+    check(confirmed.is_none_or(|f| f == &current))?;
     idle(stable)?;
     if restore {
         check(has_backup && current == m.new)?;
@@ -406,6 +423,10 @@ fn install() -> Result<&'static str> {
     Ok("installed")
 }
 fn main() {
+    if env::args_os().len() == 1 {
+        gui::run();
+        return;
+    }
     match install() {
         Ok(message) => println!("{message}"),
         Err(e) => {

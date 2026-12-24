@@ -2,7 +2,7 @@ name: Sync GitHub to Gitee
 
 on:
   push:
-    branches: ['**', '!qa/kingfish-native-012']
+    branches: ['**', '!qa/kingfish-native-012', '!dev/preview-native-formats']
     tags: ['**']
   workflow_run:
     workflows: [Release bundles]

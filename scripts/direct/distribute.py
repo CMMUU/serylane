@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 import native_ci as ci
 from install import ARCH, OS, ROOT, PREVIEW, fingerprint, probe, require, target_payload
@@ -17,8 +18,8 @@ EXT = ".exe" if OS == "windows" else ""
 INSTALLER = "Serylane-Install" + EXT
 DASH = ROOT / "src-gpui/target/release" / (PREVIEW + EXT)
 OUT = ROOT / "overlay"
-WORK = Path(os.environ.get("RUNNER_TEMP", ".")) / "origin-012"
-NAME = f"serylane-gpui-preview-0.1.2-{OS}-{ARCH}"
+WORK = Path(os.environ.get("RUNNER_TEMP", ".")) / "origin-013"
+NAME = f"serylane-gpui-preview-0.1.3-{OS}-{ARCH}"
 
 
 def clean(binary):
@@ -81,7 +82,44 @@ def build():
     shutil.copy2(OUT / "stable" / INSTALLER, OUT / "preview" / INSTALLER)
 
 
+def previous(root):
+    # 0.1.2 shipped BOTH overlays in one signed archive. Fingerprint only the
+    # actual application, never the installer or an arbitrary local target.
+    tag = "gpui-preview-0.1.2"
+    archive = ci.fetch(root, tag, f"serylane-{tag}-{OS}-{ARCH}.zip")
+    extracted = root / "previous"
+    extracted.mkdir()
+    if OS == "macos":
+        subprocess.run(["ditto", "-x", "-k", archive, extracted], check=True)
+    elif OS == "linux":
+        subprocess.run(["unzip", "-q", archive, "-d", extracted], check=True)
+    else:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(extracted)
+    for channel in ("stable", "preview"):
+        src = extracted / archive.stem / channel
+        path = src / "direct.json"
+        subprocess.run(["node", ROOT / "scripts/verify-update-signature.mjs",
+                        ROOT / "src-tauri/tauri.conf.json", path, src / "direct.json.sig"], check=True)
+        old = json.loads(path.read_bytes())
+        require(old["identity"] == [OS, ARCH, channel, "0.1.2"])
+        require(list(fingerprint(src / target_payload(channel == "stable"))) == old["new"])
+    return extracted / archive.stem
+
+
+def include_previous():
+    base = previous(WORK)
+    for channel in ("stable", "preview"):
+        old = json.loads((base / channel / "direct.json").read_bytes())
+        dest = OUT / channel / "direct.json"
+        current = json.loads(dest.read_bytes())
+        require(old["new"] not in current["old"] and old["new"] != current["new"])
+        current["old"].append(old["new"])
+        dest.write_text(json.dumps(current, indent=2))
+
+
 def pack():
+    include_previous()
     for ch in ("stable", "preview"):
         stable = ch == "stable"
         folder = OUT / ch
@@ -92,7 +130,7 @@ def pack():
         if OS == "windows" and stable:
             expected.add("serylane-dashboard-" + manifest["dashboard"] + ".exe")
         require({p.name for p in folder.iterdir()} == expected)
-        require(manifest["identity"] == [OS, ARCH, ch, "0.1.2"])
+        require(manifest["identity"] == [OS, ARCH, ch, "0.1.3"])
         probe(payload, stable)
         manifest["new"] = fingerprint(payload)
         path.write_bytes(json.dumps(manifest, indent=2).encode())

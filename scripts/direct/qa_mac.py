@@ -48,11 +48,11 @@ def build(root, profile="debug"):
             shutil.copy2(gpui, binaries / PREVIEW)
             plist = contents / "Info.plist"
             info = plistlib.loads(plist.read_bytes())
-            info.update(CFBundleShortVersionString="0.1.2", CFBundleVersion="3")
+            info.update(CFBundleShortVersionString="0.1.3", CFBundleVersion="4")
             plist.write_bytes(plistlib.dumps(info))
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         probe(app, stable)
-        manifest = dict(identity=[OS, ARCH, channel, "0.1.2"], old=old, new=fingerprint(app))
+        manifest = dict(identity=[OS, ARCH, channel, "0.1.3"], old=old, new=fingerprint(app))
         (package / "direct.json").write_text(json.dumps(manifest, indent=2))
 
 
