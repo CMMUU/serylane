@@ -1,0 +1,27 @@
+name: Preview ARM64 hosted allocation check
+on:
+  push:
+    branches: [qa/preview-013-capacity]
+permissions: {}
+jobs:
+  allocation:
+    if: github.repository == 'CMMUU/serylane' && github.actor == 'CMMUU'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 140
+    steps:
+      - name: Confirm native architecture and available tools
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          xcrun --find notarytool
+          xcrun --find stapler
+          command -v codesign
+          command -v hdiutil
