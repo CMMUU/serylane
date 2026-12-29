@@ -10,15 +10,16 @@ import tarfile
 import zipfile
 
 import native_ci as ci
-from install import ARCH, OS, ROOT, PREVIEW, fingerprint, probe, require, target_payload
+from predecessor import append_history
+from install import ARCH, OS, ROOT, VERSION, PREVIEW, fingerprint, probe, require, target_payload
 
 FEATURES = ("--features", "live-preview")
 EXT = ".exe" if OS == "windows" else ""
 INSTALLER = "Serylane-Install" + EXT
 DASH = ROOT / "src-gpui/target/release" / (PREVIEW + EXT)
 OUT = ROOT / "overlay"
-WORK = Path(os.environ.get("RUNNER_TEMP", ".")) / "origin-013"
-NAME = f"serylane-gpui-preview-0.1.3-{OS}-{ARCH}"
+WORK = Path(os.environ.get("RUNNER_TEMP", ".")) / "origin-014"
+NAME = f"serylane-gpui-preview-{VERSION}-{OS}-{ARCH}"
 
 
 def clean(binary):
@@ -113,8 +114,7 @@ def include_previous():
         old = json.loads((base / channel / "direct.json").read_bytes())
         dest = OUT / channel / "direct.json"
         current = json.loads(dest.read_bytes())
-        require(old["new"] not in current["old"] and old["new"] != current["new"])
-        current["old"].append(old["new"])
+        append_history(current, channel, old["new"])
         dest.write_text(json.dumps(current, indent=2))
 
 
@@ -130,7 +130,7 @@ def pack():
         if OS == "windows" and stable:
             expected.add("serylane-dashboard-" + manifest["dashboard"] + ".exe")
         require({p.name for p in folder.iterdir()} == expected)
-        require(manifest["identity"] == [OS, ARCH, ch, "0.1.3"])
+        require(manifest["identity"] == [OS, ARCH, ch, VERSION])
         probe(payload, stable)
         manifest["new"] = fingerprint(payload)
         path.write_bytes(json.dumps(manifest, indent=2).encode())

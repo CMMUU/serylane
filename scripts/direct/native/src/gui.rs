@@ -109,7 +109,7 @@ fn confirm_target(
     let action = if restore {
         "从备份恢复上一个程序"
     } else {
-        "备份原程序并覆盖为预览版 0.1.3"
+        concat!("备份原程序并覆盖为预览版 ", env!("CARGO_PKG_VERSION"))
     };
     let text = format!(
         "{action}？\n{label}\n{}\n\n请先退出程序及服务。配置数据不会回退。",
@@ -215,6 +215,7 @@ mod tests {
         ];
         let result = confirm_target(&package, &both, stable.clone(), |message| {
             assert!(message.contains("正式版目录") && message.contains("stable target"));
+            assert!(message.contains(env!("CARGO_PKG_VERSION")));
             Ok(false)
         })
         .unwrap();

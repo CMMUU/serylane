@@ -11,6 +11,63 @@ import distribute as dist
 
 
 class ReleaseGate(unittest.TestCase):
+    def test_native_version_and_historical_coverage(self):
+        import predecessor as prior
+        import formats
+        self.assertEqual(formats.VERSION, "0.1.4")
+        self.assertEqual(formats.TAG, "gpui-preview-0.1.4")
+        target = Path("original.app")
+        self.assertEqual(gate.ci.tx.workspace(target).name, ".original.app.gpui-014")
+        self.assertEqual(prior.legacy_backup(target).parent.name, ".original.app.gpui-013")
+        # Previous packages have different formats, not the 0.1.2 ZIP.
+        fingerprints = set()
+        for os_name, extension in [("linux", "deb"), ("windows", "exe"), ("macos", "dmg")]:
+            for arch, suffix in [("x86_64", "x64"), ("aarch64", "arm64")]:
+                self.assertEqual(prior.filename(os_name, arch),
+                                 f"Serylane-Preview-0.1.3-{os_name}-{suffix}.{extension}")
+                for channel in prior.CHANNELS:
+                    size, digest = prior.installed_fingerprint(channel, os_name, arch)
+                    self.assertGreater(size, 0)
+                    fingerprints.add(digest)
+        self.assertEqual(len(fingerprints), 12)
+
+    def test_history_rejects_repeated_and_current_payloads(self):
+        import predecessor as prior
+        for channel in prior.CHANNELS:
+            installed = prior.installed_fingerprint(channel)
+            manifest = dict(old=[[1, "original"]], new=[2, "current"])
+            older = [3, "0.1.2"]
+            prior.append_history(manifest, channel, older)
+            self.assertEqual(manifest["old"], [[1, "original"], older, installed])
+            for bad in [older, installed, manifest["new"], [4, "another"]]:
+                with self.assertRaises(ValueError):
+                    prior.append_history(manifest, channel, bad)
+                self.assertEqual(len(manifest["old"]), 3)
+            with self.assertRaises(ValueError):
+                prior.append_history(dict(old=[], new=installed), channel, older)
+
+    def test_intermediate_backup_is_verified_before_using_the_old_wizard(self):
+        import predecessor as prior
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            before = root / "0.1.2"
+            target = root / "0.1.3" / "test"
+            target.parent.mkdir()
+            target.write_bytes(b"0.1.3")
+            src = before / "stable" / target.name
+            src.parent.mkdir(parents=True)
+            src.write_bytes(b"0.1.2")
+            old = prior.legacy_backup(target)
+            old.parent.mkdir()
+            old.write_bytes(b"unexpected change")
+            with patch.object(prior, "installed_fingerprint", return_value=prior.fingerprint(target)), \
+                    patch.object(prior, "invoke_installer") as launch:
+                with self.assertRaises(ValueError):
+                    prior.restore_prior(root / "wizard", dict(stable=target), before)
+                launch.assert_not_called()
+            self.assertEqual(target.read_bytes(), b"0.1.3")
+            self.assertEqual(old.read_bytes(), b"unexpected change")
+
     def test_only_expected_startup_writes(self):
         seed = dict(cleanShutdown=True, updatedAt="2026-12-23T12:00:00Z",
                     activeProfileId="one", activeRevisionId="two",

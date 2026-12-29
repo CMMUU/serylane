@@ -1,6 +1,6 @@
 # Serylane GPUI Preview
 
-预览分支的新界面为 **Serylane Atlas**。请先读[使用与性能记录](ATLAS.md)：独立库和连接宿主是两个不同的入口。原有 0.1.3 安装包及[覆盖验证记录](../scripts/direct/README.md)保留不变。
+**Serylane Atlas · Preview 0.1.4**。[安装与逐级回退](../scripts/direct/INSTALL.zh-CN.md) · [使用与性能记录](ATLAS.md) · [构建与验收](../scripts/direct/README.md)。独立库和连接宿主是两个不同的入口。
 
 ## 历史样例（不是 Atlas 实际入口）
 
@@ -40,9 +40,9 @@ python3 preview.py visible
 
 独立预览不含稳定版的 Mihomo、登录或 TUN 服务。verify-preview-macos.sh 默认执行发行检查，需从受信环境提供 APPLE_TEAM_ID。qa 只验布局与代码完整性，identity 再验 Developer ID、团队、强化运行时和安全时间戳，release 还要求已附加的公证票据及 Gatekeeper 通过。检查脚本不访问签名私钥，不发起公证。只在同一候选三端通过后进入独立签名流程，禁止复用稳定更新清单。
 
-## 预览版安装与验签
+## 历史 0.1.1 安装与验签
 
-预览版只提供独立便携包。按系统和架构选择一个 ZIP，使用 SHA256SUMS 核对摘要。仓库根目录可运行以下命令，分别验证校验清单与下载包的独立签名。将文件名替换为实际下载的版本。
+0.1.1 当时只提供独立便携包。按系统和架构选择一个 ZIP，使用 SHA256SUMS 核对摘要。仓库根目录可运行以下命令，分别验证校验清单与下载包的独立签名。将文件名替换为实际下载的版本。
 
 ```sh
 node scripts/verify-update-signature.mjs src-tauri/tauri.conf.json SHA256SUMS SHA256SUMS.sig

@@ -14,6 +14,7 @@ from formats import name, FORMATS, run
 from release_set import check
 from distribute import NAME, INSTALLER, previous
 import native_ci as ci
+import predecessor
 from install import OS, ROOT, backup_path, fingerprint, require, target_payload
 from native_gate import invoke_installer, negative_cases
 
@@ -203,7 +204,7 @@ def exercise(package, target, stable, other, data, wizard, prior=False):
     directory = package / channel
     cli = [directory / INSTALLER, channel, target]
     before, untouched, saved = map(fingerprint, (target, other, data))
-    backup = backup_path(target.with_name("."+target.name+".gpui-013"))
+    backup = backup_path(ci.tx.workspace(target))
     manifest = json.loads((directory / "direct.json").read_bytes())
     if stable and OS == "windows":
         require(len(manifest["old"]) == 3)
@@ -263,11 +264,20 @@ def main(root):
     prior = previous(root)
     a = prior / "stable" / target_payload(True)
     b = prior / "preview" / target_payload(False)
-    # All three previews must leave the pristine seed untouched. Only the
-    # stable host writes cleanShutdown and updatedAt on each startup.
+    # All four standalone baselines must leave the pristine seed untouched.
+    # Run the *real* 0.1.3 wizard first, so a pre-existing backup is present.
+    seed = fingerprint(data)
+    previous_wizard, installed = predecessor.install_prior(root, prior)
+    host, local = installed["stable"], installed["preview"]
     exercise(package, b, False, a, data, wizard, True)
+    exercise(package, local, False, host, data, wizard, True)
+    require(fingerprint(data) == seed)
     exercise(package, old, True, previews[-1], data, wizard)
     exercise(package, a, True, b, data, wizard, True)
+    exercise(package, host, True, local, data, wizard, True)
+    saved = fingerprint(data)
+    predecessor.restore_prior(previous_wizard, installed, prior)
+    require(fingerprint(data) == saved)
     print("PASS signed distribution", NAME, os.environ["QA_INSTALLER"], os.environ["GITHUB_SHA"])
 
 

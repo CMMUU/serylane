@@ -235,9 +235,12 @@ fn probe(target: &Path, stable: bool) -> Result<()> {
             serde_json::from_str::<serde_json::Value>(&raw)?
                 == serde_json::json!({"identifier":"com.cmmuu.mihomodesktop","os":OS,"arch":ARCH,"version":"0.7.54"}),
         )?;
-        check(run("--serylane-dashboard-probe")? == "serylane-0.7.54 gpui-0.1.3")
+        check(
+            run("--serylane-dashboard-probe")?
+                == concat!("serylane-0.7.54 gpui-", env!("CARGO_PKG_VERSION")),
+        )
     } else {
-        check(raw == format!("gpui-0.1.3 {OS} {ARCH}"))
+        check(raw == format!("gpui-{} {OS} {ARCH}", env!("CARGO_PKG_VERSION")))
     }
 }
 fn rename(a: &Path, b: &Path) -> Result<()> {
@@ -301,6 +304,42 @@ fn sidecar(root: &Path, dir: &Path, tmp: &Path, digest: &str) -> Result<()> {
     }
     matches(&dst)
 }
+fn upgrade_workspace(parent: &Path, name: &str) -> Result<(std::path::PathBuf, Option<File>)> {
+    // A 0.1.3 install may already have its own backup. Never reuse that
+    // slot. Honor an existing old installer lock during stacked upgrades.
+    let prior = parent.join(format!(".{name}.gpui-013"));
+    let prior_lock = regular(&prior)?.map(|_| lock(&prior)).transpose()?;
+    let suffix = env!("CARGO_PKG_VERSION").replace('.', "");
+    let work = parent.join(format!(".{name}.gpui-{suffix}"));
+    Ok((work, prior_lock))
+}
+
+#[test]
+fn upgrade_preserves_the_prior_restore_slot_and_honors_its_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "Serylane";
+    let prior = dir.path().join(".Serylane.gpui-013");
+    let (work, handle) = upgrade_workspace(dir.path(), name).unwrap();
+    assert!(handle.is_none() && !prior.exists());
+    assert_eq!(work, dir.path().join(".Serylane.gpui-014"));
+
+    let owner = lock(&prior).unwrap();
+    let backup = prior.join("previous");
+    fs::write(&backup, b"prior program").unwrap();
+    assert!(upgrade_workspace(dir.path(), name).is_err());
+    assert!(!work.exists());
+    drop(owner);
+
+    let (new, guard) = upgrade_workspace(dir.path(), name).unwrap();
+    assert!(guard.is_some());
+    let _current = lock(&new).unwrap();
+    fs::write(new.join("previous"), b"new backup").unwrap();
+    assert!(lock(&prior).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), b"prior program");
+    drop(guard);
+    assert!(lock(&prior).is_ok());
+}
+
 fn install() -> Result<&'static str> {
     let [_, channel, path]: [std::ffi::OsString; 3] = env::args_os()
         .collect::<Vec<_>>()
@@ -356,7 +395,7 @@ fn apply(
         _ if stable => name.ends_with(".AppImage"),
         _ => name == payload,
     })?;
-    let work = parent.join(format!(".{name}.gpui-013"));
+    let (work, _prior_lock) = upgrade_workspace(&parent, name)?;
     if let Some(expected) = confirmed {
         check(fingerprint(&target, None)? == *expected)?;
     }

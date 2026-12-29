@@ -8,9 +8,8 @@ import shutil
 import subprocess
 import tempfile
 import uuid
-from install import ARCH, OS, ROOT, require, fingerprint, target_payload
+from install import ARCH, OS, ROOT, VERSION, require, fingerprint, target_payload
 
-VERSION = "0.1.3"
 TAG = "gpui-preview-" + VERSION
 FORMATS = {"macos": ("dmg",), "windows": ("exe", "msi"), "linux": ("AppImage", "deb", "rpm")}
 ARCHES = {"x86_64": "x64", "aarch64": "arm64"}
@@ -65,7 +64,7 @@ def mac(work, image, tool, fixture):
     shutil.copy2(ROOT / "src-gpui/assets/atlas/atlas.icns", contents / "Resources/icon.icns")
     (work / "overlay").rename(contents / "Resources/overlay")
     info = dict(CFBundleName="Serylane Installer", CFBundleIdentifier="com.cmmuu.serylane.preview.installer",
-                CFBundleExecutable=TOOL, CFBundleShortVersionString=VERSION, CFBundleVersion="4",
+                CFBundleExecutable=TOOL, CFBundleShortVersionString=VERSION, CFBundleVersion="5",
                 CFBundlePackageType="APPL", CFBundleIconFile="icon.icns")
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     if fixture:

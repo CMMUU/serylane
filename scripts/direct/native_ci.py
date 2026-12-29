@@ -17,6 +17,7 @@ import install as tx
 from install import ARCH, OS, ROOT, require, fingerprint, target_payload
 from instrument import instrument
 import qa_mac
+import predecessor
 
 HERE = Path(__file__).resolve().parent
 STABLE = "v0.7.54"
@@ -213,7 +214,7 @@ def upgrade(root, package, target, stable, other, data):
         else:
             raise AssertionError("missing failure")
     require(fingerprint(target) == before and fingerprint(data) == saved)
-    backup = tx.backup_path(target.with_name("."+target.name+".gpui-013"))
+    backup = tx.backup_path(tx.workspace(target))
     # First use the regular user path from an intact installation.
     require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
     require(fingerprint(backup) == before and fingerprint(target) == manifest["new"])
@@ -287,6 +288,7 @@ def main(root):
     package, stable, previews = candidate(root, old, previews)
     from distribute import previous
     previous_root = previous(root)
+    prior_tool, prior_targets = predecessor.install_prior(root, previous_root)
     previous_targets = {}
     for channel in ("stable", "preview"):
         path = package / channel / "direct.json"
@@ -294,8 +296,7 @@ def main(root):
         target = previous_root / channel / target_payload(channel == "stable")
         previous_targets[channel] = target
         old_digest = fingerprint(target)
-        require(old_digest not in m["old"] and old_digest != m["new"])
-        m["old"].append(old_digest)
+        predecessor.append_history(m, channel, old_digest)
         path.write_text(json.dumps(m))
     identity = json.loads(subprocess.check_output([*command(stable, True), "--serylane-update-probe"], timeout=60))
     require(identity == dict(version="0.7.54", identifier="com.cmmuu.mihomodesktop", os=OS, arch=ARCH))
@@ -308,14 +309,18 @@ def main(root):
     if data.exists():
         require(not data.is_symlink() and all(p.name == "install-language" for p in data.iterdir()))
     shutil.copytree(root / "seed", data, dirs_exist_ok=True)
-    for channel in ("preview", "stable"):
-        target = previous_targets[channel]
-        other = previous_targets["preview" if channel == "stable" else "stable"]
-        before = fingerprint(target)
-        cli = upgrade(root, package, target, channel == "stable", other, data)
-        invoke_installer([cli[0], "restore-" + channel, target], success=True)
-        require(fingerprint(target) == before)
-        print("PASS 0.1.2 installed overlay upgrade and restore", channel, flush=True)
+    initial_seed = fingerprint(data)
+    for version, targets in (("0.1.2", previous_targets), ("0.1.3", prior_targets)):
+        for channel in ("preview", "stable"):
+            target = targets[channel]
+            other = targets["preview" if channel == "stable" else "stable"]
+            before = fingerprint(target)
+            cli = upgrade(root, package, target, channel == "stable", other, data)
+            invoke_installer([cli[0], "restore-" + channel, target], success=True)
+            require(fingerprint(target) == before)
+            print("PASS", version, "installed overlay upgrade and restore", channel, flush=True)
+    predecessor.restore_prior(prior_tool, prior_targets, previous_root)
+    require(fingerprint(data) == initial_seed)
     for binary in previews:
         upgrade(root, package, binary, False, stable, data)
         smoke(binary)
@@ -335,7 +340,7 @@ def main(root):
     require(values["manualOutbound"] is not None)
     values["manualOutbound"] = None
     settings.write_text(json.dumps(values), encoding="utf-8")
-    backup = tx.backup_path(stable.with_name("." + stable.name + ".gpui-013"))
+    backup = tx.backup_path(tx.workspace(stable))
     tx.replace(stable, backup.with_name("legacy-tested"))
     tx.replace(backup, stable)
     require(fingerprint(stable) in json.loads((package / "stable/direct.json").read_bytes())["old"])

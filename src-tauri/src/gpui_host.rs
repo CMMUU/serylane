@@ -290,7 +290,7 @@ pub fn probe() -> bool {
             r.status.success()
                 && r.stdout
                     == format!(
-                        "gpui-0.1.3 {} {}\n",
+                        "gpui-0.1.4 {} {}\n",
                         std::env::consts::OS,
                         std::env::consts::ARCH
                     )
@@ -299,7 +299,7 @@ pub fn probe() -> bool {
     if !ok {
         std::process::exit(1);
     }
-    println!("serylane-{} gpui-0.1.3", env!("CARGO_PKG_VERSION"));
+    println!("serylane-{} gpui-0.1.4", env!("CARGO_PKG_VERSION"));
     true
 }
 

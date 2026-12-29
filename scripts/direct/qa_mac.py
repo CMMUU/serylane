@@ -6,7 +6,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
-from install import ROOT, ARCH, OS, fingerprint, require, target_payload, PREVIEW, STABLE, probe
+from install import VERSION, ROOT, ARCH, OS, fingerprint, require, target_payload, PREVIEW, STABLE, probe
 
 
 def build(root, profile="debug"):
@@ -51,13 +51,13 @@ def build(root, profile="debug"):
             resources = contents / "Resources"
             resources.mkdir(exist_ok=True)
             shutil.copy2(ROOT / "src-gpui/assets/atlas/atlas.icns", resources)
-            info.update(CFBundleShortVersionString="0.1.3", CFBundleVersion="4",
+            info.update(CFBundleShortVersionString=VERSION, CFBundleVersion="5",
                         CFBundleName="Serylane Atlas", CFBundleDisplayName="Serylane Atlas",
                         CFBundleIconFile="atlas.icns")
             plist.write_bytes(plistlib.dumps(info))
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         probe(app, stable)
-        manifest = dict(identity=[OS, ARCH, channel, "0.1.3"], old=old, new=fingerprint(app))
+        manifest = dict(identity=[OS, ARCH, channel, VERSION], old=old, new=fingerprint(app))
         (package / "direct.json").write_text(json.dumps(manifest, indent=2))
 
 

@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-from install import ARCH, OS, fingerprint, probe, require, target_payload
+from install import VERSION, ARCH, OS, fingerprint, probe, require, target_payload
 
 
 def prepare(channel, output, candidate, baselines, dashboard=None):
@@ -16,7 +16,7 @@ def prepare(channel, output, candidate, baselines, dashboard=None):
     output.mkdir(mode=0o700)
     dest = output / target_payload(stable)
     (shutil.copytree if candidate.is_dir() else shutil.copy2)(candidate, dest)
-    manifest = dict(identity=[OS, ARCH, channel, "0.1.3"], old=old, new=fingerprint(dest))
+    manifest = dict(identity=[OS, ARCH, channel, VERSION], old=old, new=fingerprint(dest))
     require(manifest["new"] not in old)
     if dashboard:
         digest = hashlib.sha256(dashboard.read_bytes()).hexdigest()

@@ -707,7 +707,7 @@ pub fn dispatch() {
     let mode = std::env::args_os().nth(1);
     if mode.as_deref() == Some("--serylane-update-probe".as_ref()) {
         println!(
-            "gpui-0.1.3 {} {}",
+            concat!("gpui-", env!("CARGO_PKG_VERSION"), " {} {}"),
             std::env::consts::OS,
             std::env::consts::ARCH
         );
