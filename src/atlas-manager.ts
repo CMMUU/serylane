@@ -21,7 +21,8 @@ function install(nav: HTMLElement) {
   trigger.innerHTML = magnifier + "<span></span><kbd></kbd>";
   const shortcut = /Mac/i.test(navigator.platform) ? "⌘ K" : "Ctrl K";
   trigger.querySelector("kbd")!.textContent = shortcut;
-  nav.before(trigger);
+  trigger.title = (message("ui-3003318e729a86") ?? "查找") + " · " + shortcut;
+  document.querySelector(".topbar")!.append(trigger);
   setMessage(trigger.querySelector("span")!, "ui-3003318e729a86", "查找");
 
   const dialog = document.createElement("dialog");

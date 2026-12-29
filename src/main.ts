@@ -23,6 +23,7 @@ import { mountOpenAiCosts, openAiCostsMarkup } from "./openai-costs";
 import { subscriptionRowMarkup, subscriptionTableMarkup, subscriptionRecommendationRanks, newestSubscriptionStatus, synchronizedProfiles } from "./subscription-cards";
 import { subscriptionImportMarkup, subscriptionNetworkMarkup, describeSubscriptionImport } from "./subscription-import";
 import { NAV_ITEMS, navigationMarkup, type ViewName } from "./ui";
+import { mountOverview } from "./preview-overview";
 import { preferencesMarkup } from "./settings-view";
 import { mountLogs } from "./log-view";
 import { installContinuousScrolling } from "./scrolling";
@@ -564,6 +565,7 @@ const languageSetupInput = $<HTMLSelectElement>("#language-setup-select")!;
 const languageSetupContinue = $<HTMLButtonElement>("#language-setup-continue")!;
 const languageSetupError = $("#language-setup-error")!;
 languageInput.innerHTML = localeOptions() + '<option value="system"><!--i18n:language-system-->跟随系统</option>';
+const overviewExtension = mountOverview();
 window.addEventListener("pagehide", observeLocalizedMarkup(app), { once: true });
 let appLocale = initialLocale;
 
@@ -778,6 +780,7 @@ function renderGlobalTraffic() {
   if (!container) return;
   const enabled = store.settings?.showGlobalTraffic ?? store.globalTraffic?.enabled ?? true;
   container.classList.toggle("is-hidden", !enabled);
+  overviewExtension?.traffic(store.globalTraffic, enabled);
   if (!enabled) return;
   const upload = store.globalTraffic ? formatTrafficRate(store.globalTraffic.uploadBytesPerSecond) : "—";
   const download = store.globalTraffic ? formatTrafficRate(store.globalTraffic.downloadBytesPerSecond) : "—";
@@ -942,17 +945,46 @@ async function performBaseRead() {
   renderOpenAiPolicy();
   renderGlobalTraffic();
   void openAiCosts.refresh();
-  void localRouting.refresh(true);
+  const initialRouteRead = localRouting.refresh(true);
   void refreshProxyControls();
   // Helper readiness is independent of menu/profile rendering. A slow service
   // handshake must not hold the entire base snapshot behind Promise.all.
-  const helperRevision = runtimeMutationRevision;
-  void api.tunHelperStatus().then(helper => {
-    if (helperRevision === runtimeMutationRevision) { store.tunHelper = helper; renderTunHelper(); }
-  }).catch(() => {});
+  refreshHelperStatus(initialRouteRead);
   void refreshSessionResume();
   void refreshProxies(true);
   return true;
+}
+
+// Base and runtime reads may overlap even within the same mutation revision.
+// Order *issued* helper reads, not whichever IPC reply happens to arrive last.
+let helperReadSequence = 0;
+function refreshHelperStatus(initialRead?: Promise<void>) {
+  const request = ++helperReadSequence;
+  const revision = runtimeMutationRevision;
+  void api.tunHelperStatus().then(helper => {
+    if (revision === runtimeMutationRevision && request === helperReadSequence) {
+      observeHelperStatus(helper, initialRead);
+    }
+  }).catch(() => {});
+}
+
+// The helper arrives independently after the base snapshot. That late answer
+// changes the route verification key. Reconcile only that transition; do not
+// block startup, change ingress or poll on every helper response.
+function observeHelperStatus(helper: TunHelperStatus, initialRead?: Promise<void>) {
+  if (!helper) return;
+  const changed = store.tunHelper?.state !== helper.state || store.tunHelper.runtimeRunning !== helper.runtimeRunning;
+  store.tunHelper = helper;
+  renderTunHelper();
+  if (!overviewExtension || !changed) return;
+  const revision = runtimeMutationRevision;
+  // Wait for the prior read to leave its finally block: a join after its last
+  // await may return the old promise without performing the trailing read.
+  void Promise.resolve(initialRead).then(() => {
+    if (revision !== runtimeMutationRevision || store.tunHelper?.state !== helper.state ||
+        store.tunHelper.runtimeRunning !== helper.runtimeRunning) return;
+    return localRouting.refresh(true);
+  }).catch(() => {});
 }
 
 function renderSessionResume() {
@@ -1081,6 +1113,7 @@ function renderHeader() {
   tunButton.disabled = controlsBusy || restoring || !(proxyControlSnapshot?.canSwitch ?? Boolean(store.settings && store.activeProfile)) || store.appInfo?.targetOs === "linux" || (proxyControlSnapshot?.tunSupported ?? store.tunHelper?.supported) === false;
   ($("#global-start") as HTMLButtonElement).disabled = !(proxyControlSnapshot?.canStart ?? (canStartRuntime(store.runtime) && Boolean(store.settings && store.activeProfile) && !proxyReadIssue)) || controlsBusy || restoring;
   ($("#global-stop") as HTMLButtonElement).disabled = !(proxyControlSnapshot?.canStop ?? Boolean(canStopSession(store.runtime?.phase, sessionResumeStatus, startupStatus) || store.systemProxy?.active || proxyStopIssue)) || controlsBusy;
+  overviewExtension?.header(presentation, store.runtime, controlsBusy || restoring);
   $("#about-app")!.textContent = store.appInfo?.version ?? "—";
   setLocalizedText($("#about-core")!, store.binary?.version ?? "未找到");
   $("#about-platform")!.textContent = store.appInfo
@@ -1783,10 +1816,10 @@ async function performRuntimeRead(allowDuringRuntimeAction: boolean) {
     }
     throw error;
   }
-  // Helper readback is unrelated to System Proxy completion. Refresh it later.
-  void api.tunHelperStatus().then(helper => { if (requestedRevision === runtimeMutationRevision) { store.tunHelper = helper; renderTunHelper(); } }).catch(() => {});
   if (requestedRevision !== runtimeMutationRevision || requestedSequence !== runtimeReadSequence
     || (!allowDuringRuntimeAction && (runtimeActionInFlight || networkModeSwitching || settingsSaving || manualModeSwitching))) return;
+  // A stale runtime read must not issue a helper request or delay System Proxy.
+  refreshHelperStatus();
   const proxyChanged = store.runtime?.phase !== runtime.phase || store.runtime?.pid !== runtime.pid || store.systemProxy?.active !== systemProxy.active;
   if (requestedControl && proxyControlSnapshot?.serial === requestedControl.serial
     && ((requestedControl.network.active || requestedControl.network.state === "local_only") && runtime.phase !== "running"
@@ -2579,6 +2612,13 @@ function renderOverviewNodes() {
   const profile = store.activeProfile?.profile;
   if (overviewProfile !== profile?.id) { overviewProfile = profile?.id ?? ""; overviewGroup = ""; overviewNodeDetails = {}; }
   const running = store.runtime?.phase === "running";
+  if (overviewExtension) {
+    const current = currentAiProxySnapshot();
+    const verified = current && profile && current.profileId === profile.id &&
+      current.revisionId === profile.activeRevisionId && current.modeRevision === store.manualOutbound?.revision;
+    overviewExtension.usage(profile && store.subscriptions.find(s => s.profile.id === profile.id), profile);
+    overviewExtension.nodes(profile, verified ? (current.proxies ?? {}) as ProxyMap : null, overviewGroup, overviewNodeDetails);
+  }
   if (!running || !profile || !store.proxies || profile.routingMode === "direct") {
     container.innerHTML = `<p class="node-choice-help"><!--i18n:-->${escapeHtml(!running ? "核心未运行，没有当前生效的代理节点。" : !profile ? "请先选用配置。" : profile.routingMode === "direct" ? "当前为直连模式，不使用代理节点。切回规则或全局模式后可选点。" : proxyReadError || "正在读取节点信息…")}</p>`;
     return;
@@ -3694,6 +3734,9 @@ void listen<{ profileId: string; status: import("./types").SubscriptionStatus }>
   if (JSON.stringify(record.status) === JSON.stringify(incoming)) return;
   record.status = incoming;
   renderSubscriptions();
+  if (overviewExtension && store.view === "overview" && store.activeProfile?.profile.id === record.profile.id) {
+    overviewExtension.usage(record);
+  }
 });
 
 void listen<GlobalTrafficSnapshot>("global-traffic", (event) => {
@@ -3752,7 +3795,9 @@ document.addEventListener('visibilitychange', () => {
 // Subscribe before the snapshot read; generation ordering handles their race.
 void (async () => {
   await listen<LifecycleSnapshot>("app-lifecycle", event => {
-    if (appLifecycle.update(event.payload) && appLifecycle.paused) diagnosticsView.invalidate('会话正在结束或安装更新，本次诊断已中断。');
+    if (!appLifecycle.update(event.payload)) return;
+    overviewExtension?.visibility();
+    if (appLifecycle.paused) diagnosticsView.invalidate('会话正在结束或安装更新，本次诊断已中断。');
   });
-  appLifecycle.update(await api.lifecycle());
+  if (appLifecycle.update(await api.lifecycle())) overviewExtension?.visibility();
 })().catch(() => { /* Native admission remains authoritative if the WebView is closing. */ });

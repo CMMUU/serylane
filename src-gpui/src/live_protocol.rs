@@ -10,6 +10,8 @@ pub struct Row {
     pub updated: i64,
     pub nodes: Option<usize>,
     pub remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
     pub fetched: Option<String>,
     pub ai: bool,
 }

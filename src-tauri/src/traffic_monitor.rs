@@ -146,7 +146,7 @@ async fn run_monitor(
     }
 }
 
-fn aggregate_network_deltas(networks: &Networks) -> (u64, u64, Vec<String>) {
+pub(crate) fn aggregate_network_deltas(networks: &Networks) -> (u64, u64, Vec<String>) {
     let mut uploaded = 0_u64;
     let mut downloaded = 0_u64;
     let mut interfaces = Vec::new();
@@ -164,7 +164,7 @@ fn aggregate_network_deltas(networks: &Networks) -> (u64, u64, Vec<String>) {
     (uploaded, downloaded, interfaces)
 }
 
-fn rate_per_second(bytes: u64, elapsed_seconds: f64) -> u64 {
+pub(crate) fn rate_per_second(bytes: u64, elapsed_seconds: f64) -> u64 {
     ((bytes as f64) / elapsed_seconds)
         .round()
         .clamp(0.0, u64::MAX as f64) as u64

@@ -40,8 +40,10 @@ const open = async (rows = 5, theme = "light") => {
   await page.waitForFunction(() => document.getElementById("overview-profile")?.textContent?.includes("日常主线"));
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
-  const scene = await page.locator(".connection-card").first().evaluate(el => getComputedStyle(el, "::before").backgroundImage);
-  assert.match(scene, theme === "light" ? /pass.*svg/ : /192843/i);
+  const scene = await page.locator(".orbit-art").evaluate(el => getComputedStyle(el).backgroundImage);
+  assert.match(scene, /orbit.*png/);
+  const surface = await page.locator(".orbit-chart").evaluate(el => getComputedStyle(el).backgroundColor);
+  assert.equal(surface, theme === "light" ? "rgb(255, 255, 255)" : theme === "purple" ? "rgb(32, 28, 48)" : "rgb(27, 26, 41)");
 };
 const shot = async name => {
   if (out) await page.locator("#app").screenshot({ path: join(out, name + ".png"), animations: "disabled" });

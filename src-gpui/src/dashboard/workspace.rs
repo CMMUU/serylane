@@ -3,7 +3,6 @@ use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Layout {
-    pub compact: bool,
     pub narrow: bool,
     pub short: bool,
     pub gutter: f32,
@@ -11,19 +10,27 @@ pub(super) struct Layout {
     pub height: f32,
 }
 impl Layout {
+    pub(super) fn bar(self) -> f32 {
+        if self.short { 54. } else { 68. }
+    }
+
+    pub(super) fn hero(self) -> f32 {
+        (self.height * 0.437)
+            .min(self.width * 0.34)
+            .clamp(234., 400.)
+    }
+
     pub fn at(view: Size<Pixels>) -> Self {
         let width = f32::from(view.width);
-        let compact = width < 924.;
         let gutter = if width < 760. {
             16.
         } else if width < 1050. {
             24.
         } else {
-            32.
+            34.
         };
-        let body = width - (if compact { 76. } else { 210. }) - gutter * 2.;
+        let body = width - 76. - gutter * 2.;
         Self {
-            compact,
             narrow: body < 680.,
             short: f32::from(view.height) < 630.,
             gutter,
@@ -196,7 +203,7 @@ impl Dashboard {
         let fg = if dim {
             p.quiet
         } else if solid {
-            0xffffff
+            p.on_fill
         } else if selected || spec.tone == Tone::Link {
             p.blue
         } else {
@@ -289,37 +296,18 @@ impl Dashboard {
             .role(Role::Navigation)
             .aria_label("工作区")
             .h_full()
+            .items_center()
             .flex_shrink_0()
             .bg(rgb(p.rail))
             .border_r_1()
             .border_color(rgb(p.line))
-            .w(px(if l.compact { 76. } else { 210. }))
-            .px(px(if l.compact { 8. } else { 14. }))
-            .py(px(if l.short { 12. } else { 22. }))
-            .child(
-                row()
-                    .gap(px(9.))
-                    .px_1()
-                    .flex_shrink_0()
-                    .when(l.compact, |r| r.justify_center())
-                    .child(atlas::logo(43.))
-                    .when(!l.compact, |r| {
-                        r.child(
-                            col()
-                                .child(
-                                    bold("Serylane", 18., p.strong).font_weight(FontWeight::BOLD),
-                                )
-                                .child(bold("ATLAS", 10., p.blue)),
-                        )
-                    }),
-            )
-            .child(div().h(px(if l.short { 16. } else { 27. })).flex_shrink_0());
-        if !l.compact {
-            nav = nav.child(bold("工作区", 11.5, p.quiet).px_3().mb_2());
-        }
+            .w(px(76.))
+            .py(px(if l.short { 16. } else { 30. }))
+            .child(atlas::logo(36.))
+            .child(div().h(px(if l.short { 21. } else { 34. })).flex_shrink_0());
         for (i, page) in Page::ALL.into_iter().enumerate() {
             let here = self.page == page;
-            let color = if here { p.blue } else { p.body };
+            let color = if here { p.blue } else { p.quiet };
             let label = if page == Page::Nodes && isolated {
                 "节点概览"
             } else {
@@ -337,183 +325,109 @@ impl Dashboard {
                     .aria_keyshortcuts(format!("{}{}", CMD, i + 1))
                     .tab_index(0)
                     .tab_stop(self.sheet.is_none())
-                    .rounded(px(10.))
+                    .size(px(44.))
+                    .rounded(px(11.))
                     .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
                     .border_1()
                     .border_color(transparent_black())
-                    .h(px(if l.compact && !l.short { 58. } else { 42. }))
-                    .mb_1()
+                    .mb(px(6.))
                     .cursor_pointer()
                     .focus_visible(move |s| s.border_color(rgb(p.blue)))
                     .when(here, |r| r.bg(rgb(p.tint)))
                     .when(!here, |r| r.hover(move |s| s.bg(rgb(p.hover))))
                     .active(move |s| s.bg(rgb(p.tint)))
                     .on_click(cx.listener(move |v, _, w, cx| v.go(page, w, cx)))
-                    .when(l.compact && l.short, |r| {
-                        r.tooltip(move |_, cx| {
-                            cx.new(|_| Help(format!("{label}  {CMD}{}", i + 1).into(), p))
-                                .into()
-                        })
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| Help(format!("{label}  {CMD}{}", i + 1).into(), p))
+                            .into()
                     })
-                    .when(l.compact, |r| r.flex_col().justify_center().gap_1())
-                    .when(!l.compact, |r| r.px_3().gap_3())
-                    .child(icon(page.icon(), 18.5, color))
-                    .when(!l.compact || !l.short, |r| {
-                        r.child(bold(
-                            if l.compact {
-                                ["概览", "订阅", "节点", "活动", "设置"][i]
-                            } else {
-                                label
-                            },
-                            if l.compact { 10.5 } else { 14. },
-                            color,
-                        ))
-                    })
-                    .when(!l.compact && page == Page::Library, |r| {
-                        r.child(div().flex_1()).child(text(
-                            self.frame.state.rows.len().to_string(),
-                            12.,
-                            color,
-                        ))
-                    })
-                    .when(
-                        page == Page::Nodes && self.frame.testing && !l.compact,
-                        |r| r.child(div().flex_1()).child(self.spinner(color, 15., cx)),
-                    ),
+                    .child(if page == Page::Nodes && self.frame.testing {
+                        self.spinner(color, 19., cx)
+                    } else {
+                        icon(page.icon(), 19., color)
+                    }),
             );
         }
-        if !l.compact && !l.short {
-            nav = nav.child(
-                col()
-                    .mt_3()
-                    .pt_4()
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .px_3()
-                    .gap_1()
-                    .child(
+        nav
+    }
+
+    pub(super) fn topbar(&self, l: Layout, p: Ink, cx: &mut Context<Self>) -> Div {
+        let isolated = self.local.is_some();
+        let label = match self.page {
+            Page::Home => "订阅概览",
+            Page::Nodes if isolated => "节点概览",
+            _ => self.page.label(),
+        };
+        row().flex_shrink_0().h(px(l.bar())).px(px(l.gutter)).child(
+            row()
+                .w_full()
+                .max_w(px(1312. - l.gutter * 2.))
+                .mx_auto()
+                .gap_2()
+                .child(
+                    bold("Serylane", if l.narrow { 18. } else { 21. }, p.strong)
+                        .font_weight(FontWeight::BOLD),
+                )
+                .child(text("/", 15., p.quiet).mx(px(if l.narrow { 1. } else { 8. })))
+                .child(bold(label, 14., p.strong))
+                .child(div().flex_1())
+                .when(!l.narrow, |r| {
+                    r.child(
                         row()
-                            .gap_2()
-                            .child(icon(
-                                if isolated { Glyph::Lock } else { Glyph::Shield },
-                                15.,
-                                p.quiet,
-                            ))
+                            .gap(px(7.))
+                            .mr_3()
+                            .child(dot(if isolated { p.blue } else { p.positive }))
                             .child(bold(
                                 if isolated {
                                     "独立预览库"
                                 } else {
                                     "已连接主程序"
                                 },
-                                12.,
-                                p.body,
+                                12.5,
+                                if isolated { p.blue } else { p.positive },
                             )),
                     )
-                    .child(text(
-                        if isolated {
-                            "与正式数据分开存储"
-                        } else {
-                            "使用主程序的订阅"
-                        },
-                        11.5,
-                        p.quiet,
-                    )),
-            );
-        }
-        nav.child(
-            row()
-                .mt(px(if l.short { 4. } else { 16. }))
-                .justify_center()
-                .gap_2()
+                })
                 .child(
-                    bold("Preview", 10.5, p.blue)
-                        .bg(rgb(p.tint))
-                        .rounded(px(5.))
-                        .px(px(6.))
-                        .py(px(2.)),
+                    self.button(
+                        "find",
+                        Btn::new(format!("{CMD} K")).small().help("快速查找".into()),
+                        Intent::Show(Sheet::Quick),
+                        p,
+                        cx,
+                    )
+                    .aria_keyshortcuts(format!("{CMD}K")),
                 )
-                .when(!l.compact, |r| {
-                    r.child(text(env!("CARGO_PKG_VERSION"), 11.5, p.quiet))
+                .child(
+                    self.button(
+                        "reload",
+                        Btn::glyph("重新读取订阅库", Glyph::Refresh).small(),
+                        Intent::Run(Action::Read),
+                        p,
+                        cx,
+                    )
+                    .aria_keyshortcuts(format!("{CMD}R")),
+                )
+                .child(if isolated {
+                    self.button(
+                        "import",
+                        Btn::new("导入订阅").icon(Glyph::Plus).small().accent(),
+                        Intent::Show(Sheet::Import),
+                        p,
+                        cx,
+                    )
+                } else {
+                    self.button(
+                        "manage",
+                        Btn::new("完整管理").icon(Glyph::Arrow).small().accent(),
+                        Intent::Manage,
+                        p,
+                        cx,
+                    )
                 }),
         )
-    }
-
-    pub(super) fn topbar(&self, l: Layout, p: Ink, cx: &mut Context<Self>) -> Div {
-        let isolated = self.local.is_some();
-        let label = if self.page == Page::Nodes && isolated {
-            "节点概览"
-        } else {
-            self.page.label()
-        };
-        row()
-            .flex_shrink_0()
-            .h(px(if l.short { 60. } else { 76. }))
-            .px(px(l.gutter))
-            .child(
-                row()
-                    .w_full()
-                    .max_w(px(1312. - l.gutter * 2.))
-                    .mx_auto()
-                    .gap_2()
-                    .child(
-                        bold(label, if l.narrow { 20. } else { 23. }, p.strong)
-                            .font_weight(FontWeight::BOLD),
-                    )
-                    .when(l.compact, |r| {
-                        r.child(text(
-                            if isolated { "独立库" } else { "主程序" },
-                            11.,
-                            p.quiet,
-                        ))
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        self.button(
-                            "find",
-                            Btn::new("快速查找").icon(Glyph::Find).hide(l.narrow),
-                            Intent::Show(Sheet::Quick),
-                            p,
-                            cx,
-                        )
-                        .aria_keyshortcuts(format!("{CMD}K"))
-                        .when(!l.narrow, |r| {
-                            r.child(
-                                text(format!("{CMD}K"), 11., p.quiet)
-                                    .ml_3()
-                                    .px_1()
-                                    .bg(rgb(p.soft))
-                                    .rounded(px(4.)),
-                            )
-                        }),
-                    )
-                    .child(
-                        self.button(
-                            "reload",
-                            Btn::glyph("重新读取订阅库", Glyph::Refresh),
-                            Intent::Run(Action::Read),
-                            p,
-                            cx,
-                        )
-                        .aria_keyshortcuts(format!("{CMD}R")),
-                    )
-                    .child(if isolated {
-                        self.button(
-                            "import",
-                            Btn::new("导入订阅").icon(Glyph::Plus).accent(),
-                            Intent::Show(Sheet::Import),
-                            p,
-                            cx,
-                        )
-                    } else {
-                        self.button(
-                            "manage",
-                            Btn::new("完整管理").icon(Glyph::Arrow).accent(),
-                            Intent::Manage,
-                            p,
-                            cx,
-                        )
-                    }),
-            )
     }
 
     pub(super) fn feedback(&self, p: Ink, cx: &mut Context<Self>) -> Option<Div> {
@@ -570,129 +484,6 @@ impl Dashboard {
             return None;
         }
         Some(bar)
-    }
-
-    fn hero(&self, l: Layout, p: Ink, cx: &mut Context<Self>) -> Div {
-        let active = current(&self.frame.state);
-        let empty = self.frame.state.rows.is_empty();
-        let name = active.map(|r| r.name.clone()).unwrap_or_else(|| {
-            if empty {
-                "欢迎使用 Atlas".into()
-            } else {
-                "选择一条订阅".into()
-            }
-        });
-        let primary = if p.dark { 0xf6faff } else { 0x102e5b };
-        let secondary = if p.dark { 0xc6d8f6 } else { 0x425e86 };
-        let status = if active.is_some() {
-            "当前订阅"
-        } else if empty {
-            "Serylane Atlas"
-        } else {
-            "尚未选用"
-        };
-        let pad = if l.narrow { 18. } else { 26. };
-        let mut content = col()
-            .justify_center()
-            .gap(px(4.))
-            .h_full()
-            .relative()
-            .w(px((l.width * 0.49).max(243.)))
-            .pl(px(pad));
-        content = content.child(
-            row()
-                .gap_2()
-                .child(dot(if active.is_some() { p.positive } else { p.blue }))
-                .child(bold(status, 12.5, secondary)),
-        );
-        content = content.child(
-            bold(name, if l.narrow || l.short { 22. } else { 28. }, primary)
-                .font_weight(FontWeight::BOLD)
-                .truncate()
-                .w_full(),
-        );
-        if let Some(active) = active {
-            let stats = [
-                ("剩余流量", amount(active.remaining)),
-                ("节点", nodes(active)),
-            ];
-            content = content.child(
-                row()
-                    .mt(px(if l.short { 3. } else { 12. }))
-                    .gap(px(if l.narrow { 12. } else { 26. }))
-                    .children(stats.into_iter().enumerate().map(|(i, (key, val))| {
-                        col()
-                            .gap(px(1.))
-                            .when(i != 0, |r| {
-                                r.pl(px(if l.narrow { 12. } else { 26. }))
-                                    .border_l_1()
-                                    .border_color(rgba(if p.dark {
-                                        0xc9d9ff44
-                                    } else {
-                                        0x33599035
-                                    }))
-                            })
-                            .child(text(key, 12., secondary))
-                            .child(
-                                bold(val, if l.narrow { 15. } else { 18. }, primary)
-                                    .whitespace_nowrap(),
-                            )
-                    })),
-            );
-        } else {
-            let isolated = self.local.is_some();
-            let intent = if !empty {
-                Intent::Go(Page::Library)
-            } else if isolated {
-                Intent::Show(Sheet::Import)
-            } else {
-                Intent::Manage
-            };
-            let caption = if !empty {
-                "前往订阅库"
-            } else if isolated {
-                "导入第一条订阅"
-            } else {
-                "添加订阅"
-            };
-            content = content.child(
-                row().mt_2().child(
-                    self.button(
-                        "start",
-                        Btn::new(caption)
-                            .icon(if empty { Glyph::Plus } else { Glyph::Layers })
-                            .accent(),
-                        intent,
-                        p,
-                        cx,
-                    ),
-                ),
-            );
-        }
-        let mut hero = col()
-            .relative()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .rounded(px(16.))
-            .h(px(if l.narrow || l.short { 154. } else { 194. }))
-            .bg(rgb(if p.dark { 0x192843 } else { 0xeaf3ff }))
-            .child(atlas::landscape(p.dark, 16.))
-            .child(content);
-        if let Some(active) = active {
-            hero = hero.child(
-                self.button(
-                    "hero-detail",
-                    Btn::new("查看详情").icon(Glyph::Arrow).small(),
-                    Intent::Show(Sheet::Detail(active.id)),
-                    p,
-                    cx,
-                )
-                .absolute()
-                .bottom(px(14.))
-                .right(px(14.)),
-            );
-        }
-        hero
     }
 
     pub(super) fn tools(&self, l: Layout, p: Ink, cx: &mut Context<Self>) -> Div {
@@ -779,9 +570,12 @@ impl Dashboard {
             })
     }
 
-    pub(super) fn home(&self, l: Layout, p: Ink, cx: &mut Context<Self>) -> Div {
+    pub(super) fn home(&self, l: Layout, p: Ink, moving: bool, cx: &mut Context<Self>) -> Div {
         let empty = self.frame.state.rows.is_empty();
-        let mut view = col().gap(px(16.)).child(self.hero(l, p, cx));
+        let mut view = col()
+            .gap(px(18.))
+            .child(self.orbit_hero(l, p, moving, cx))
+            .child(self.telemetry(l, p, cx).mb(px(16.)));
         if empty {
             return view.child(self.getting_started(l, p, cx));
         }
@@ -813,7 +607,7 @@ impl Dashboard {
         if total == 0 {
             return col()
                 .gap_4()
-                .child(self.hero(l, p, cx))
+                .child(self.orbit_hero(l, p, false, cx))
                 .child(self.getting_started(l, p, cx));
         }
         let count = self.catalog.attention;

@@ -106,6 +106,7 @@ pub(super) enum Intent {
     Theme(Appearance),
     Density(bool),
     Motion(bool),
+    Sampling(bool),
     Clear,
     Dismiss,
     Filter(Filter),
@@ -338,6 +339,7 @@ mod tests {
             updated: 10,
             nodes: Some(id as usize),
             remaining: Some(1024),
+            total: Some(2048),
             fetched: None,
             ai: false,
         }

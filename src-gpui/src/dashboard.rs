@@ -4,7 +4,9 @@ use serylane_lib::isolated_preview as live_protocol;
 #[cfg(not(feature = "live-preview"))]
 #[path = "live_protocol.rs"]
 mod live_protocol;
+mod meter;
 mod model;
+mod orbit;
 mod panels;
 #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
 mod qa;
@@ -46,6 +48,10 @@ struct Dashboard {
     theme: Appearance,
     dense: bool,
     still: bool,
+    sampling: bool,
+    meter: Entity<meter::Scope>,
+    #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+    sample_fixture: bool,
     order: Order,
     filter: Filter,
     // Focus and view state are deliberately separate from the selected profile.
@@ -56,6 +62,8 @@ struct Dashboard {
     entries: VecDeque<Entry>,
     banner: Option<Entry>,
     _appearance: Subscription,
+    _activation: Subscription,
+    _visibility: Subscription,
 }
 
 impl Dashboard {
@@ -81,9 +89,15 @@ impl Dashboard {
             dismiss: None,
             page: Page::Home,
             sheet: None,
-            theme: Appearance::System,
+            theme: Appearance::Dusk,
             dense: false,
             still: false,
+            sampling: false,
+            meter: cx.new(|_| meter::Scope::new()),
+            #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+            sample_fixture: false,
+            _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            _visibility: cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
             order: Order::Manual,
             filter: Filter::All,
             focus,
@@ -428,6 +442,7 @@ impl Dashboard {
             Intent::Theme(theme) => self.theme = theme,
             Intent::Density(dense) => self.dense = dense,
             Intent::Motion(still) => self.still = still,
+            Intent::Sampling(enabled) => self.sampling = enabled && cfg!(feature = "live-preview"),
             Intent::Clear => {
                 self.entries.clear();
                 self.banner = None;
@@ -540,6 +555,23 @@ impl Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.theme.resolve(window.appearance());
+        let present = self.phase == LibraryPhase::Ready
+            && self.page == Page::Home
+            && self.sheet.is_none()
+            && window.is_visible()
+            && window.is_window_active();
+        let layout = workspace::Layout::at(window.viewport_size());
+        let visible_hero = f32::from(self.body_scroll.offset().y) + layout.hero() + 6. > 0.;
+        let moving = present && visible_hero && !self.still && !cx.reduce_motion();
+        #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+        let mock = self.sample_fixture;
+        #[cfg(not(all(feature = "qa-atlas", target_os = "macos")))]
+        let mock = false;
+        if !mock {
+            self.meter.update(cx, |meter, cx| {
+                meter.configure(p, self.sampling, present, cx)
+            });
+        }
         if self.phase != LibraryPhase::Ready {
             let waiting = self.phase == LibraryPhase::Opening;
             return col()
@@ -583,7 +615,6 @@ impl Render for Dashboard {
                     )
                 });
         }
-        let layout = workspace::Layout::at(window.viewport_size());
         let mut body = col()
             .flex_1()
             .min_h_0()
@@ -607,7 +638,7 @@ impl Render for Dashboard {
                             .pb(px(28.))
                             .gap(px(18.))
                             .child(match self.page {
-                                Page::Home => self.home(layout, p, cx),
+                                Page::Home => self.home(layout, p, moving, cx),
                                 Page::Library => self.library(layout, p, cx),
                                 Page::Nodes => self.nodes_page(layout, p, cx),
                                 Page::Activity => self.activity(layout, p, cx),
@@ -656,6 +687,11 @@ pub fn dispatch() {
     #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
     if std::env::args_os().nth(1).as_deref() == Some("--atlas-snapshots".as_ref()) {
         qa::run();
+        std::process::exit(0)
+    }
+    #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some("--atlas-motion".as_ref()) {
+        qa::motion();
         std::process::exit(0)
     }
     #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
@@ -729,7 +765,8 @@ fn launch(
     inbox: async_channel::Receiver<Option<Frame>>,
     local: Option<Local>,
 ) -> ! {
-    gpui_platform::application().run(move |cx| {
+    let application = gpui_platform::application().with_assets(atlas::AtlasAssets);
+    application.run(move |cx| {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         // Leave room for platform decorations and the taskbar on smaller displays.
         let mut opening = size(px(1120.), px(754.));

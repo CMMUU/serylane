@@ -99,7 +99,7 @@ function baseReadFixture() {
   const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'',disabled:false,title:'',classList:{toggle:noop},setAttribute:noop});return elements.get(id);};
   const profile={id:'p',activeRevisionId:'r',displayName:'测试订阅'};
   let failRuntimeOnce=false,settingsWait=null,osProxyActive=true,corePhase='running';
-  const environment={proxyControlSnapshot:null,proxyControlsPending:()=>Boolean(environment.proxyControlSnapshot?.busy),refreshBase:noop,
+  const environment={overviewExtension:null,proxyControlSnapshot:null,proxyControlsPending:()=>Boolean(environment.proxyControlSnapshot?.busy),refreshBase:noop,
     store:{view:'overview',settings:{networkMode:'system_proxy',theme:'system'},runtime:{phase:'running'},systemProxy:{active:true},activeProfile:{profile},profiles:[profile],subscriptions:[],tunHelper:null,manualOutbound:null,selectedProfile:null},
     runtimeActionInFlight:false,networkModeSwitching:false,domainRouteChanging:false,settingsSaving:false,manualModeSwitching:false,
     runtimeActivity:null,staleNetworkProjectionSerial:0,proxyReadIssue:'',proxyStopIssue:'',verifiedIngress:null,runtimeMutationRevision:0,baseReadSequence:0,runtimeReadSequence:0,proxyReadSequence:0,overviewNodeDetails:{},baseLoading:false,
@@ -217,4 +217,58 @@ test('out-of-order snapshots from panel and main window cannot overwrite the las
   f.environment.acceptProxyControl({...active,serial:10,busy:'routing'});
   assert.equal(f.control('#application-runtime-state').textContent,'正在应用路由');
   assert.equal(f.control('#global-stop').disabled,true);
+});
+
+test('preview rechecks routes once after a late helper changes the verification key', async () => {
+  const {environment: env} = baseReadFixture();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  env.overviewExtension = {header() {}};
+  const calls = [];
+  env.localRouting.refresh = async quiet => { calls.push(quiet); };
+  env.api.tunHelperStatus = async () => ({state:'ready', runtimeRunning:false});
+  let finish;
+  env.refreshHelperStatus(new Promise(resolve => { finish = resolve; }));
+  await settle();
+  assert.equal(env.store.tunHelper.state, 'ready');
+  // A second IPC read returns an equivalent, but different object.
+  env.refreshHelperStatus();
+  await settle();
+  assert.deepEqual(calls, []);
+  finish();
+  await settle();
+  assert.deepEqual(calls, [true]);
+  env.refreshHelperStatus();
+  await settle();
+  assert.deepEqual(calls, [true]);
+  env.api.tunHelperStatus = async () => ({state:'ready', runtimeRunning:true});
+  env.refreshHelperStatus();
+  await settle();
+  assert.deepEqual(calls, [true, true]);
+  env.overviewExtension = null;
+  env.api.tunHelperStatus = async () => ({state:'missing', runtimeRunning:false});
+  env.refreshHelperStatus();
+  await settle();
+  assert.deepEqual(calls, [true, true], 'normal edition has no extra route reads');
+});
+
+test('out-of-order helper snapshots never republish an older route state', async () => {
+  const {environment: env} = baseReadFixture();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const pending = [], calls = [];
+  env.overviewExtension = {header() {}};
+  env.api.tunHelperStatus = () => new Promise(resolve => pending.push(resolve));
+  env.localRouting.refresh = async quiet => calls.push(quiet);
+  env.refreshHelperStatus();
+  env.refreshHelperStatus();
+  pending[1]({state:'ready',runtimeRunning:true});
+  await settle();
+  pending[0]({state:'missing',runtimeRunning:false});
+  await settle();
+  env.refreshHelperStatus();
+  env.runtimeMutationRevision++;
+  pending[2]({state:'missing',runtimeRunning:false});
+  await settle();
+  assert.equal(env.store.tunHelper.state, 'ready');
+  assert.equal(env.store.tunHelper.runtimeRunning, true);
+  assert.deepEqual(calls, [true]);
 });

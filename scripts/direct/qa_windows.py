@@ -49,17 +49,17 @@ def dashboard_visible(image):
         return lambda rgb: all(abs(a - b) <= 3 for a, b in zip(color, rgb))
 
     palettes = (
-        # Complete management, rail, sky, canvas (Day and Dusk, respectively)
-        ((34, 92, 228), (246, 248, 252), (234, 243, 255), (255, 255, 255)),
-        ((40, 98, 216), (20, 27, 41), (25, 40, 67), (16, 21, 33)),
+        # Complete management, rail, hero, titlebar (Day and Dusk, respectively)
+        ((101, 67, 191), (238, 236, 247), (242, 240, 254), (246, 245, 251)),
+        ((193, 175, 255), (24, 23, 35), (32, 27, 49), (18, 17, 27)),
     )
     return (width >= 800 and height >= 600
-            and any(coverage((.865, .014, .968, .092), near(control)) > .23
-                    and coverage((.004, .34, .066, .79), near(rail)) > .65
-                    and coverage((.31, .155, .39, .306), near(sky)) > .45
-                    and coverage((.42, .90, .96, .985), near(canvas)) > .65
-                    for control, rail, sky, canvas in palettes)
-            and coverage((.70, .167, .935, .338), lambda rgb: rgb[2] - rgb[0] > 38) > .35)
+            and any(coverage((.87, .027, .962, .077), near(control)) > .23
+                    and coverage((.004, .34, .058, .79), near(rail)) > .65
+                    and coverage((.34, .155, .435, .291), near(hero)) > .45
+                    and coverage((.403, .016, .56, .088), near(canvas)) > .65
+                    for control, rail, hero, canvas in palettes)
+            and coverage((.70, .205, .835, .348), lambda rgb: rgb[2] - rgb[0] > 38) > .35)
 
 
 def unobscured(hwnd, bounds):

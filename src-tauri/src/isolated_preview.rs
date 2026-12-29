@@ -12,6 +12,42 @@ use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::HashMap};
 use uuid::Uuid;
 
+/// Window-local counters for the opt-in graph. This never starts a service, reads
+/// a profile or returns device names, peers, addresses, or packet contents.
+pub struct TrafficSampler {
+    counters: sysinfo::Networks,
+    previous: std::time::Instant,
+}
+
+impl TrafficSampler {
+    pub fn begin() -> Self {
+        Self {
+            counters: sysinfo::Networks::new_with_refreshed_list(),
+            previous: std::time::Instant::now(),
+        }
+    }
+
+    /// Download and upload, bytes / second. Exclude sleep and stalled intervals.
+    pub fn measure(&mut self) -> Option<(u64, u64)> {
+        use crate::traffic_monitor::{aggregate_network_deltas, rate_per_second};
+        self.counters.refresh(true);
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(self.previous).as_secs_f64();
+        self.previous = now;
+        if !(0.5..=2.1).contains(&elapsed) {
+            return None;
+        }
+        let (sent, received, names) = aggregate_network_deltas(&self.counters);
+        if names.is_empty() {
+            return None;
+        }
+        Some((
+            rate_per_second(received, elapsed),
+            rate_per_second(sent, elapsed),
+        ))
+    }
+}
+
 // One worker owns the preview library. Cache counts, never YAML, URLs, credentials or
 // permission decisions. Each refresh fingerprints the bytes actually read, even if a
 // file was replaced in place without updating its revision metadata.
@@ -97,16 +133,17 @@ impl Library {
                     }
                     Some(n)
                 });
-            let remaining = revision
+            let usage = revision
                 .as_ref()
                 .and_then(|v| v.subscription.as_ref())
-                .and_then(|m| m.usage.as_ref())
-                .and_then(|u| {
-                    Some(
-                        u.total_bytes?
-                            .saturating_sub(u.upload_bytes?.saturating_add(u.download_bytes?)),
-                    )
-                });
+                .and_then(|m| m.usage.as_ref());
+            let total = usage.and_then(|u| u.total_bytes);
+            let remaining = usage.and_then(|u| {
+                Some(
+                    u.total_bytes?
+                        .saturating_sub(u.upload_bytes?.saturating_add(u.download_bytes?)),
+                )
+            });
             rows.push(Row {
                 id: p.id,
                 name: p.display_name,
@@ -114,6 +151,7 @@ impl Library {
                 updated: p.updated_at.timestamp_micros(),
                 nodes,
                 remaining,
+                total,
                 fetched: revision.map(|v| {
                     v.fetched_at
                         .with_timezone(&chrono::Local)
@@ -270,6 +308,7 @@ mod tests {
         let first = db.state().unwrap();
         let id = first.rows[0].id;
         assert_eq!(first.rows[0].remaining, Some(98));
+        assert_eq!(first.rows[0].total, Some(100));
         let next = db.apply(&first, Action::Refresh(id), None).unwrap();
         assert_eq!(next.state.rows[0].id, id);
         assert_eq!(next.state.rows[0].remaining, Some(97));

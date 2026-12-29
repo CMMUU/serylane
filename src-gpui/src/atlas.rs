@@ -21,33 +21,119 @@ pub fn logo(width: f32) -> impl IntoElement {
     .flex_shrink_0()
 }
 
-/// Only a single embedded illustration is shipped. Recolour the exact source
-/// inks once per appearance, never on a frame tick or on subscription changes.
-fn alpine_pass(dark: bool) -> Arc<Image> {
-    static DAY: OnceLock<Arc<Image>> = OnceLock::new();
-    static DUSK: OnceLock<Arc<Image>> = OnceLock::new();
-    (if dark { &DUSK } else { &DAY })
-        .get_or_init(|| {
-            let mut svg = include_str!("../assets/atlas/pass.svg").to_string();
-            if dark {
-                for pair in include_str!("../assets/atlas/dusk.txt").lines() {
-                    if let Some((from, to)) = pair.split_once(' ') {
-                        svg = svg.replace(from, to);
-                    }
-                }
-            }
-            Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
-        })
-        .clone()
+// The halo never animates. Each pair of cached alpha masks has an independent
+// transform in GPUI's retained scene, not a 60 Hz render callback on Dashboard.
+fn halo() -> Arc<Image> {
+    static DATA: OnceLock<Arc<Image>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/atlas/orbit.png").to_vec(),
+        ))
+    })
+    .clone()
 }
 
-pub fn landscape(dark: bool, radius: f32) -> impl IntoElement {
-    img(alpine_pass(dark))
-        .absolute()
-        .inset_0()
-        .size_full()
-        .rounded(px(radius))
-        .object_fit(ObjectFit::Fill)
+const WEST: [&str; 2] = ["left-cool.svgz", "left-warm.svgz"];
+const EAST: [&str; 2] = ["right-cool.svgz", "right-warm.svgz"];
+
+/// Static names are cache keys. Using `Svg::data` here would copy and hash
+/// several hundred KiB on every keystroke or table interaction.
+pub struct AtlasAssets;
+impl AssetSource for AtlasAssets {
+    fn load(&self, name: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        let data: &[u8] = match name {
+            "left-cool.svgz" => include_bytes!("../assets/atlas/orbit-left-cool.svgz"),
+            "left-warm.svgz" => include_bytes!("../assets/atlas/orbit-left-warm.svgz"),
+            "right-cool.svgz" => include_bytes!("../assets/atlas/orbit-right-cool.svgz"),
+            "right-warm.svgz" => include_bytes!("../assets/atlas/orbit-right-warm.svgz"),
+            _ => return Ok(None),
+        };
+        Ok(Some(std::borrow::Cow::Borrowed(data)))
+    }
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(if path.is_empty() {
+            WEST.into_iter()
+                .chain(EAST)
+                .map(SharedString::from)
+                .collect()
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+pub fn orbit(height: f32, moving: bool, dark: bool) -> Div {
+    use std::time::Duration;
+    let width = height * (736. / 464.);
+    let side = height * (384. / 464.);
+    // Use one physical tile per ink and display scale, including through
+    // continuous resize. Scaling the geometry must not invalidate the atlas.
+    const TILE: f32 = 256.;
+    let factor = side / TILE;
+    let mut scene = div()
+        .relative()
+        .flex_shrink_0()
+        .h(px(height))
+        .w(px(width))
+        .child(
+            img(halo())
+                .absolute()
+                .size_full()
+                .inset_0()
+                .object_fit(ObjectFit::Fill),
+        );
+    for (parts, direction, seconds) in [(WEST, -1., 13), (EAST, 1., 16)] {
+        let phase = |angle: f32, sx, sy, dx: f32| {
+            Transformation::rotate(radians(angle * direction))
+                .with_scaling(size(sx * factor, sy * factor))
+                .with_translation(point(px(direction * side * dx), px(0.)))
+        };
+        let transform = TimedTransformation::new(Duration::from_secs(seconds))
+            .from(phase(-0.153, 0.949, 1.032, 0.027))
+            .to(phase(0.17, 1.034, 0.955, -0.027))
+            .with_easing(Easing::EaseInOut)
+            .alternate()
+            .with_max_fps(24.);
+        let ink = if dark {
+            [0x7dbaff, 0xee87fe]
+        } else {
+            [0x5577ca, 0x9851cb]
+        };
+        for (mask, color) in parts.into_iter().zip(ink) {
+            scene = scene.child(
+                svg()
+                    .path(mask)
+                    .absolute()
+                    .size(px(TILE))
+                    .left(px((width - TILE) / 2.))
+                    .top(px((height - TILE) / 2.))
+                    .with_transformation(Transformation::scale(size(factor, factor)))
+                    .text_color(rgb(color))
+                    .when(moving, |el| el.with_timed_transformation(transform)),
+            );
+        }
+    }
+    let ring = height * 442. / 464.;
+    const LIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="442" height="442"><circle cx="221" cy="11" r="2.8"/><circle cx="221" cy="431" r="2.8"/></svg>"#;
+    scene.child(
+        svg()
+            .data(LIGHT)
+            .absolute()
+            .size(px(ring))
+            .left(px((width - ring) / 2.))
+            .top(px((height - ring) / 2.))
+            .text_color(rgb(if dark { 0xc5efff } else { 0x665cdd }))
+            .when(moving, |el| {
+                el.with_timed_transformation(
+                    TimedTransformation::rotation(
+                        Duration::from_secs(21),
+                        Transformation::default(),
+                    )
+                    .with_max_fps(24.),
+                )
+            }),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -94,7 +180,7 @@ impl Appearance {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ink {
     pub dark: bool,
     pub canvas: u32,
@@ -109,6 +195,7 @@ pub struct Ink {
     pub blue: u32,
     pub tint: u32,
     pub fill: u32,
+    pub on_fill: u32,
     pub pressed: u32,
     pub positive: u32,
     pub success_bg: u32,
@@ -118,43 +205,45 @@ pub struct Ink {
 
 pub const DAY: Ink = Ink {
     dark: false,
-    canvas: 0xffffff,
-    rail: 0xf6f8fc,
+    canvas: 0xf6f5fb,
+    rail: 0xeeecf7,
     card: 0xffffff,
-    soft: 0xf5f7fb,
-    hover: 0xeef2f9,
-    line: 0xe4e9f1,
-    strong: 0x121e35,
-    body: 0x3e4d66,
-    quiet: 0x62718a,
-    blue: 0x245bd6,
-    tint: 0xe5eeff,
-    fill: 0x225ce4,
-    pressed: 0x1944b7,
-    positive: 0x087761,
-    success_bg: 0xe1f6ef,
-    danger: 0xb34227,
+    soft: 0xf1eff9,
+    hover: 0xeae7f6,
+    line: 0xdedbee,
+    strong: 0x201e32,
+    body: 0x504b68,
+    quiet: 0x676181,
+    blue: 0x5e45b0,
+    tint: 0xe4dbff,
+    fill: 0x6543bf,
+    on_fill: 0xffffff,
+    pressed: 0x593ab0,
+    positive: 0x03795e,
+    success_bg: 0xddf6ef,
+    danger: 0xab402c,
     warning_bg: 0xffede5,
 };
 pub const NIGHT: Ink = Ink {
     dark: true,
-    canvas: 0x101521,
-    rail: 0x141b29,
-    card: 0x171f2f,
-    soft: 0x1e283b,
-    hover: 0x273148,
-    line: 0x2a364c,
-    strong: 0xf2f6ff,
-    body: 0xc3cfe4,
-    quiet: 0x9badcb,
-    blue: 0x93baff,
-    tint: 0x213859,
-    fill: 0x2862d8,
-    pressed: 0x2353ad,
-    positive: 0x70e2c6,
-    success_bg: 0x153834,
-    danger: 0xffad8b,
-    warning_bg: 0x44291f,
+    canvas: 0x12111b,
+    rail: 0x181723,
+    card: 0x1b1a29,
+    soft: 0x232133,
+    hover: 0x2a273c,
+    line: 0x333047,
+    strong: 0xf4f3ff,
+    body: 0xcecae4,
+    quiet: 0xa39ebb,
+    blue: 0xc3b1ff,
+    tint: 0x3c315b,
+    fill: 0xc1afff,
+    on_fill: 0x211c37,
+    pressed: 0xd2c4ff,
+    positive: 0x65e8c1,
+    success_bg: 0x173537,
+    danger: 0xffad98,
+    warning_bg: 0x432832,
 };
 pub const IRIS: Ink = Ink {
     canvas: 0x181624,
@@ -162,14 +251,14 @@ pub const IRIS: Ink = Ink {
     card: 0x241f35,
     soft: 0x2e2842,
     hover: 0x39314f,
-    line: 0x3d3553,
+    line: 0x413755,
     strong: 0xf7f3ff,
     body: 0xd7d0ea,
     quiet: 0xb8aeca,
     blue: 0xc6abff,
     tint: 0x40335f,
-    fill: 0x7051d4,
-    pressed: 0x553ba7,
+    fill: 0xc9acff,
+    pressed: 0xd7c4fc,
     ..NIGHT
 };
 

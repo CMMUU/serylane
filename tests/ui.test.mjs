@@ -160,7 +160,9 @@ function runtimeRefreshFixture() {
     },
     invalidateNodeDetailsContext: noop, localRouting: { refresh: async () => {} }, renderTunHelper: noop, renderHeader: noop, renderOverview: noop, renderSubscriptions: noop, refreshProxyControls: noop, refreshConnectionFeedback: async () => {},
   };
-  const source = main.slice(main.indexOf("async function performRuntimeRead("), main.indexOf("async function startRuntime("));
+  environment.overviewExtension = null;
+  const source = main.slice(main.indexOf("let helperReadSequence ="), main.indexOf("function renderSessionResume()"))
+    + main.slice(main.indexOf("async function performRuntimeRead("), main.indexOf("async function startRuntime("));
   vm.createContext(environment);
   vm.runInContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText, environment);
   return {

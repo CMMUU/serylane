@@ -27,6 +27,10 @@ import type { CostSnapshot, CostInput } from "../../src/openai-costs";
 const STORAGE_KEY = "routedeck:test-fixture:theme-preview:v1";
 const RULES_STORAGE_KEY = "routedeck:test-fixture:user-rules:v1";
 const previewQuery = new URLSearchParams(location.search);
+// Opt in only in this isolated IPC fixture, never in the packaged app.
+const orbitScenario = previewQuery.get("atlasOrbit") === "1";
+let orbitCompleted = 0;
+let orbitStart = new Date(Date.now() - 9378_000).toISOString();
 const diagnosticCalls: DiagnosticStage[] = [];
 const diagnosticGates = new Map<DiagnosticStage, (result: { success: boolean; detail: string }) => void>();
 window.addEventListener('serylane-fixture-diagnostic-finish', ((event: CustomEvent<{stage: DiagnosticStage; success?: boolean; detail?: string}>) => {
@@ -253,6 +257,11 @@ function initialRoute(): RouteSnapshot {
 let route = initialRoute();
 const domainPolicy = { domains: aiRoutePresets[0].domains, tools:['openai'], customDomains:[], target: '' };
 let domainDocument: DomainRouteState['document'] = { schemaVersion: 1, revision: 0, enabled: false, draft: structuredClone(domainPolicy), applied: null };
+if (orbitScenario) {
+  domainDocument.enabled = true;
+  domainDocument.draft.target = "演示节点选择";
+  domainDocument.applied = structuredClone(domainDocument.draft);
+}
 let domainVerification = 'verified';
 let domainApplyFailure = false;
 let domainIngressOverride: DomainRouteState['ingress']['state'] | null = null;
@@ -435,7 +444,8 @@ const policy = {
 };
 if (previewQuery.get('aiPool') === '1') { policy.selectedNodes = policy.selectedNodes.slice(0, 1); policy.healthyCount = 1; }
 
-const nodeScenario = previewQuery.get("nodeScenario");
+if (orbitScenario) policy.selectedNodes[0].name = "日本 · 东京 01";
+const nodeScenario = previewQuery.get("nodeScenario") ?? (orbitScenario ? "orbit" : null);
 const fixtureMetadata = (index: number): NodeMetadata => ({regions: [index ? "SG" : "JP"], regionStatus: "supported", eligible: true, regionReason: "名称地区在 API 支持名单内", ruleVersion: "2026-09-20.1", checkedAt: "2026-09-20", ruleSource: "https://developers.openai.com/api/docs/supported-countries", nameMultiplier: null, multiplierSource: "manual"});
 const fixtureNodes: ProxyMap = {
   "演示节点选择": { type: "Selector", all: policy.selectedNodes.map(node => node.name), now: policy.selectedNodes[0].name, udp: true },
@@ -857,7 +867,7 @@ function subscriptionScenario(scenario: string) {
     if (!previewQuery.has("runtimeScenario")) {
       fixtureRuntimeMode = "system_proxy"; fixtureRuntimePhase = "running"; fixtureSystemProxyActive = true;
     }
-    const names = ["工作线路", "日常主线", "旅行备用", "家庭共享", "临时订阅"];
+    const names = ["工作线路", orbitScenario ? "S2 · 月度流量" : "日常主线", "旅行备用", "家庭共享", "临时订阅"];
     const today = new Date();
     const gib = 1024 ** 3;
     profiles = names.map((name, i) => {
@@ -867,6 +877,7 @@ function subscriptionScenario(scenario: string) {
       const time = at.toISOString();
       const usage = i === 4 ? null : {uploadBytes: 0, downloadBytes: [23,38,6,12][i] * gib, totalBytes: [100,100,50,80][i] * gib,
         expiresAt: Math.floor(new Date(today.getFullYear()+1,[3,5,2,8][i],[18,30,15,20][i],12).getTime() / 1000)};
+      if (orbitScenario && i === 1 && usage) { usage.downloadBytes = 136 * gib; usage.totalBytes = 500 * gib; }
       subscriptionSamples.set(p.id,{nodeCount:[42,30,18,24,12][i],metadata:{...metadata,usage},fetchedAt:time,status:{checkedAt:time,lastError:null,usage,usageUpdatedAt:usage?time:null}});
       return p;
     });
@@ -1000,7 +1011,7 @@ const readonlyReplies: Record<string, () => unknown> = {
   runtime_status: () => ({
     state: fixtureRuntimePhase, phase: fixtureRuntimePhase, binaryAvailable: true,
     binaryPath: "/fixture-only/mihomo", version: "v0.0.0-fixture", configPath: "/fixture-only/config.yaml",
-    message: "合成运行态仅用于展示界面；未启动真实内核。", pid: null, startedAt: stamp, lastError: null,
+    message: "合成运行态仅用于展示界面；未启动真实内核。", pid: null, startedAt: orbitScenario ? orbitStart : stamp, lastError: null,
   }),
   system_proxy_status: () => ({ active: fixtureSystemProxyActive, snapshotPath: null, platform: previewPlatform }),
   tun_helper_status: () => ({ supported: previewPlatform !== "linux", state: previewPlatform === "linux" ? "unsupported" : fixtureRuntimeHelperState ?? (runtimeScenarioEnabled ? fixtureRuntimeHelperReady ? "ready" : "requires_approval" : "not_installed"), message: previewPlatform === "linux" ? "Linux 暂未提供 TUN 网络接管" : fixtureRuntimeHelperState === "invalid_installation" ? "合成状态：安装包缺少有效 Developer ID 签名，请更新完整正式版本；重复授权不会修复签名。" : fixtureRuntimeHelperState === "needs_repair" ? "合成状态：系统服务已登记，但辅助程序启动失败。请先停止代理，再重新关联辅助服务。" : "合成预览不安装或调用 Helper", protocolVersion: previewPlatform === "macos" ? 2 : 0, runtimeRunning: false, runtimePid: null, runtimeVersion: null, lastError: null }),
@@ -1050,6 +1061,12 @@ function payloadRecord(payload: InvokeArgs | undefined): Record<string, unknown>
 window.addEventListener("serylane-fixture-lifecycle", ((event: CustomEvent<import("../../src/app-lifecycle").LifecycleSnapshot>) => {
   void emit("app-lifecycle", event.detail);
 }) as EventListener);
+
+if (orbitScenario) {
+  window.addEventListener("serylane-fixture-traffic", event => {
+    void emit("global-traffic", (event as CustomEvent).detail);
+  });
+}
 
 // Opt-in gates for the renderer's button-feedback QA. Record the raw IPC,
 // before the synthetic backend's own deduplication. A reply gate captures the
@@ -1161,14 +1178,37 @@ async function fixtureInvoke(command: string, payload: InvokeArgs | undefined) {
     return { preference: locale.id, language: locale.id, formatLocale: locale.format };
   }
   if (command === "app_locale") return {preference: "zh-Hans", language: "zh-Hans", formatLocale: "zh-CN"};
-  // This scenario renders the real subscription view (including the shared toolbar).
-  // Only implement its snapshot read; no real control or networking call is permitted.
+  // Only the opt-in Orbit fixture has an in-memory controller. This test bridge
+  // has no host, binaries, or forwarding path to the OS.
+  if (command === "proxy_control_action" && orbitScenario && previewQuery.get("subscriptionScenario") === "table") {
+    const input = args.request as import("../../src/api").ProxyControlRequest;
+    const mode = input.action !== "refresh" && input.mode || fixtureRuntimeMode;
+    if (mode === "tun" && previewPlatform === "linux") throw new Error("FIXTURE_ONLY: TUN unavailable");
+    document.documentElement.dataset.fixtureOrbitActions = String(++orbitCompleted);
+    await new Promise(resolve => setTimeout(resolve, 420));
+    if (input.action !== "refresh") {
+      const wasRunning = fixtureRuntimePhase === "running";
+      fixtureRuntimeMode = mode;
+      fixtureRuntimePhase = input.action === "stop" ? "stopped" : "running";
+      fixtureSystemProxyActive = mode === "system_proxy" && fixtureRuntimePhase === "running";
+      if (!wasRunning && fixtureRuntimePhase === "running") orbitStart = new Date().toISOString();
+    }
+    command = "proxy_control_status";
+  }
+  // Other table fixtures are read-only.
   if (command === "proxy_control_status" && previewQuery.get("subscriptionScenario") === "table") {
-    const running = fixtureRuntimePhase === "running", active = running && fixtureSystemProxyActive;
+    const running = fixtureRuntimePhase === "running";
+    const tun = orbitScenario && running && fixtureRuntimeMode === "tun";
+    const system = running && fixtureSystemProxyActive;
+    const active = system || tun;
     return {
-      serial: ++tableSnapshotSerial, completed: 0, busy: null,
-      network: { state: active ? "system_proxy" : running ? "local_only" : "closed", label: active ? "系统代理运行中" : running ? "仅本地端口运行" : "已关闭", message: "", active, systemProxyActive: active, tunActive: false },
-      route: { active: false, enabled: false, label: "路由", message: "", readyToToggle: false },
+      serial: ++tableSnapshotSerial, completed: orbitCompleted, busy: null,
+      network: { state: tun ? "tun" : system ? "system_proxy" : running ? "local_only" : "closed",
+        label: tun ? "TUN 运行中" : system ? "系统代理运行中" : running ? "仅本地端口运行" : "已关闭",
+        message: "", active, systemProxyActive: system, tunActive: tun },
+      route: orbitScenario ? { active: active && domainState().verification === "verified", enabled: domainDocument.enabled,
+        label: "路由", message: "", readyToToggle: true } :
+        { active: false, enabled: false, label: "路由", message: "", readyToToggle: false },
       canStart: !running, canStop: running, canSwitch: true, tunSupported: previewPlatform !== "linux", tunHint: "", detail: "",
     } satisfies import("../../src/api").ProxyControlSnapshot;
   }
@@ -1719,7 +1759,7 @@ async function fixtureInvoke(command: string, payload: InvokeArgs | undefined) {
       udp: true, uot: false, xudp: false, tfo: false, mptcp: false, smux: false,
       providerName: "合成 Provider", maskedServer: "*.example.invalid", port: 443,
       network: "tcp", tls: "TLS", dialerProxy: null, interface: null,
-      history: [42, 45, 40, 48, 42].map((delayMs) => ({ time: stamp, delayMs })), lastDelayMs: 42,
+      history: [42, 45, 40, 48, 42].map((delayMs) => ({ time: stamp, delayMs })), lastDelayMs: orbitScenario ? 32 : 42,
     };
   }
   if (Object.prototype.hasOwnProperty.call(readonlyReplies, command)) return readonlyReplies[command]();
@@ -1842,6 +1882,8 @@ element("fixture-reset").addEventListener("click", () => {
 
 const banner = element("fixture-banner");
 const fixtureTitlebar = element("fixture-titlebar");
+// An undecorated client-area capture excludes the QA-only Windows strip on macOS.
+if (orbitScenario && previewPlatform === "macos") fixtureTitlebar.style.display = "none";
 let fixtureChromeFrame: number | null = null;
 let fixtureChromeHeight = -1;
 function scheduleFixtureChromeSize() {

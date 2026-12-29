@@ -68,7 +68,9 @@ fn read_state(app: &tauri::AppHandle, storage: &AppStorage) -> AppResult<State> 
             {
                 target = test_target(&settings, p.routing_mode, p.openai_policy.enabled);
             }
-            let remaining = sub.latest_metadata.and_then(|m| m.usage).and_then(|u| {
+            let usage = sub.latest_metadata.and_then(|m| m.usage);
+            let total = usage.as_ref().and_then(|u| u.total_bytes);
+            let remaining = usage.and_then(|u| {
                 Some(
                     u.total_bytes?
                         .saturating_sub(u.upload_bytes?.saturating_add(u.download_bytes?)),
@@ -86,6 +88,7 @@ fn read_state(app: &tauri::AppHandle, storage: &AppStorage) -> AppResult<State> 
                 updated: p.updated_at.timestamp_micros(),
                 nodes: sub.summary.map(|s| s.node_count),
                 remaining,
+                total,
                 fetched: sub.latest_fetched_at.map(|v| {
                     v.with_timezone(&chrono::Local)
                         .format("%m-%d %H:%M")

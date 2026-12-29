@@ -1,34 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
-  <title>Serylane Atlas — Switchback</title>
+  <title>Serylane — Intertwined lanes</title>
   <defs>
-    <linearGradient id="ocean" x1=".7" x2=".28" y1="0" y2="1">
-      <stop stop-color="#368AFF"/><stop offset=".48" stop-color="#2258ED"/><stop offset="1" stop-color="#1929AC"/>
+    <linearGradient id="glass" x1=".2" y1=".1" x2=".8" y2=".88">
+      <stop stop-color="#172178"/><stop offset=".46" stop-color="#100831"/><stop offset="1" stop-color="#2B1275"/>
     </linearGradient>
-    <radialGradient id="light" cx="1" cy=".2" r=".83">
-      <stop stop-color="#43DAFF" stop-opacity=".85"/><stop offset="1" stop-color="#426EFF" stop-opacity="0"/>
+    <linearGradient id="edge" x1=".22" y1=".15" x2=".87" y2=".87">
+      <stop stop-color="#7488FF"/><stop offset=".45" stop-color="#402781"/><stop offset=".87" stop-color="#9861FA"/><stop offset="1" stop-color="#5526B7"/>
+    </linearGradient>
+    <linearGradient id="lane" x1=".15" x2=".93" y1=".8" y2=".3">
+      <stop stop-color="#4EE6E6"/><stop offset=".28" stop-color="#AEECFF"/><stop offset=".58" stop-color="#9699FC"/>
+      <stop offset=".79" stop-color="#F1E0FF"/><stop offset="1" stop-color="#A46CEE"/>
+    </linearGradient>
+    <linearGradient id="rear" x1="0" x2="1" y1=".05" y2=".94">
+      <stop stop-color="#91D7FF"/><stop offset=".22" stop-color="#EAF8FF"/><stop offset=".45" stop-color="#7E80DC"/>
+      <stop offset=".61" stop-color="#5356C1"/><stop offset="1" stop-color="#CF80FB"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#8E2FFA" stop-opacity=".85"/><stop offset="1" stop-color="#7C2CDB" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="rim" x2="0" y2="1"><stop stop-color="#C8F6FF" stop-opacity=".8"/><stop offset=".35" stop-color="#6995FF" stop-opacity=".12"/><stop offset="1" stop-color="#0B1973" stop-opacity=".6"/></linearGradient>
-    <linearGradient id="turn" x1=".18" x2=".91" y1=".15" y2=".6">
-      <stop stop-color="#67D2FF"/><stop offset=".4" stop-color="#F2FFFF"/><stop offset="1" stop-color="#91FCFF"/>
-    </linearGradient>
-    <linearGradient id="ice" x1=".2" y1=".1" x2=".85" y2=".87">
-      <stop stop-color="#FAFFFF"/><stop offset=".45" stop-color="#fff"/><stop offset="1" stop-color="#98E2FF"/>
-    </linearGradient>
-    <linearGradient id="fold" x1="0" y1=".2" x2="1" y2=".8">
-      <stop stop-color="#3079DF"/><stop offset=".32" stop-color="#80EBFF"/><stop offset=".68" stop-color="#A3FDFF"/><stop offset="1" stop-color="#37AEDF"/>
-    </linearGradient>
-    <path id="tile" d="M128 14C176 14 200 14 218 31Q242 53 242 104V152Q242 203 218 225C200 242 176 242 128 242S56 242 38 225Q14 203 14 152V104Q14 53 38 31C56 14 80 14 128 14Z"/>
-    <path id="ribbon" d="M192 59L168 94H111C103 94 100 102 107 105L169 128C195 138 185 164 161 184Q148 196 126 197H60L85 162H143C151 162 153 154 146 151L84 128C58 118 68 92 92 72Q105 60 127 59Z"/>
-    <filter id="shade" x="-.35" y="-.45" width="1.7" height="2"><feGaussianBlur stdDeviation="5"/></filter>
+    <radialGradient id="ice">
+      <stop stop-color="#247AFF"/><stop offset="1" stop-color="#3560DF" stop-opacity="0"/>
+    </radialGradient>
+    <path id="tile" d="M128 10C184 10 205 10 224 30Q246 50 246 100V156Q246 206 224 226C205 246 184 246 128 246S51 246 32 226Q10 206 10 156V100Q10 50 32 30C51 10 72 10 128 10Z"/>
+    <clipPath id="frame"><use href="#tile"/></clipPath>
+    <path id="back" d="M53 182V90C53 64 66 64 81 82L122 125C155 157 204 143 204 181"/>
+    <path id="front" d="M204 181V89C204 65 192 63 176 81L132 125C97 158 54 143 53 182"/>
+    <filter id="glow" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="9"/></filter>
   </defs>
-  <use href="#tile" fill="#121A55" opacity=".27" transform="translate(0 5)" filter="url(#shade)"/>
-  <use href="#tile" fill="url(#ocean)"/>
-  <use href="#tile" fill="url(#light)" stroke="url(#rim)" stroke-width="2"/>
-  <g transform="translate(2)">
-    <use href="#ribbon" fill="#091252" filter="url(#shade)" opacity=".3" transform="translate(1 7)"/>
-    <use href="#ribbon" fill="url(#fold)"/>
-    <path fill="url(#ice)" d="M192 59L168 94H111C88 94 70 116 84 128C58 118 68 92 92 72Q105 60 127 59Z"/>
-    <path fill="url(#turn)" d="M60 197L85 162H143C166 162 183 140 169 128C195 138 185 164 161 184Q148 196 126 197Z"/>
-    <path d="M192 59L168 94H111M60 197L85 162H143" fill="none" stroke="#fff" stroke-width="1" opacity=".42"/>
+  <use href="#tile" fill="url(#glass)"/>
+  <g clip-path="url(#frame)">
+    <ellipse cx="70" cy="24" rx="116" ry="92" fill="url(#ice)"/>
+    <ellipse cx="200" cy="20" rx="112" ry="84" fill="url(#aura)"/>
+    <ellipse cx="60" cy="196" rx="116" ry="100" fill="url(#ice)"/>
+    <ellipse cx="196" cy="193" rx="115" ry="144" fill="url(#aura)"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M102 261 272 88M-8 217 217 -17" stroke="#9966F8" stroke-width="16" opacity=".8" filter="url(#glow)"/>
+      <g stroke-width="26" filter="url(#glow)">
+        <use href="#back" stroke="#248AEB"/><use href="#front" stroke="#9568FF"/>
+      </g>
+      <use href="#back" stroke="url(#rear)" stroke-width="19"/>
+      <use href="#front" stroke="#191751" stroke-width="25" opacity=".58"/>
+      <use href="#front" stroke="url(#lane)" stroke-width="19"/>
+      <use href="#front" stroke="#EDE8FF" stroke-width="3" transform="translate(-3 -4)" opacity=".74"/>
+      <circle cx="53" cy="182" r="12" fill="#6DF9EE"/>
+      <circle cx="204" cy="182" r="12" fill="#F1AEF9"/>
+    </g>
   </g>
+  <use href="#tile" stroke="url(#edge)" stroke-width="3" fill="none"/>
 </svg>

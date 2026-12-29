@@ -396,7 +396,11 @@ impl Dashboard {
                                 .relative()
                                 .rounded(px(3.))
                                 .overflow_hidden()
-                                .child(atlas::landscape(q.dark, 3.)),
+                                .bg(rgb(q.soft))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(atlas::orbit(31., false, q.dark)),
                         )
                         .child(div().h(px(5.)).w_full().bg(rgb(q.tint)).rounded(px(2.))),
                 );

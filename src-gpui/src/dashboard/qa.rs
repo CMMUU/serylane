@@ -17,6 +17,7 @@ fn sample() -> Frame {
         updated: 1000 - i as i64,
         nodes: Some(n),
         remaining: r,
+        total: r.map(|_| 200 * 1024 * 1024 * 1024),
         fetched: Some(f.into()),
         ai: i == 0,
     })
@@ -39,6 +40,24 @@ pub(super) fn run() {
     let out = std::path::PathBuf::from(std::env::args_os().nth(2).expect("output directory"));
     std::fs::create_dir(&out).expect("use a new, empty directory");
     for (name, page, theme, w, h, isolated, sheet) in [
+        (
+            "orbit",
+            Page::Home,
+            Appearance::Dusk,
+            1096.,
+            706.,
+            true,
+            None,
+        ),
+        (
+            "orbit-2x",
+            Page::Home,
+            Appearance::Dusk,
+            1096.,
+            706.,
+            true,
+            None,
+        ),
         (
             "qa-win",
             Page::Home,
@@ -204,7 +223,7 @@ pub(super) fn run() {
     ] {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
+            std::sync::Arc::new(atlas::AtlasAssets),
             gpui_platform::current_headless_renderer,
         );
         let mut frame = if name == "long" { many(1000) } else { sample() };
@@ -226,6 +245,13 @@ pub(super) fn run() {
                     view.theme = theme;
                     view.sheet = sheet;
                     view.still = true;
+                    if name == "orbit" || name == "orbit-2x" {
+                        view.sample_fixture = true;
+                        view.still = false;
+                        view.sampling = true;
+                        view.meter
+                            .update(cx, |graph, _| graph.fixture(atlas::NIGHT));
+                    }
                     if name == "activity" {
                         view.notify("读取订阅库".into(), "已读取最新状态".into(), false);
                         view.notify(
@@ -240,7 +266,8 @@ pub(super) fn run() {
                 })
             })
             .unwrap();
-        cx.simulate_window_scale_factor_change(handle.into(), 1.0);
+        let scale = if name == "orbit-2x" { 2.0 } else { 1.0 };
+        cx.simulate_window_scale_factor_change(handle.into(), scale);
         cx.run_until_parked();
         for _ in 0..3 {
             cx.update_window(handle.into(), |_, w, cx| {
@@ -279,6 +306,76 @@ fn stats(label: &str, n: usize, mut t: Vec<f64>) {
     );
 }
 
+/// Measure this view's first layout, independent of installer or import I/O.
+/// Test windows never start the real sampler. Verify the starting transform via
+/// Metal readback, not a second hand-drawn mock or a manual host switch.
+pub(super) fn motion() {
+    let then = Instant::now();
+    let mut r = Harness::new(sample());
+    println!(
+        "headless_window_and_first_draw_ms={:.3}",
+        then.elapsed().as_secs_f64() * 1000.
+    );
+    r.edit(|view, w, cx| {
+        w.activate_window();
+        view.theme = Appearance::Dusk;
+        view.still = true;
+        cx.notify();
+    });
+    r.draw();
+    let before = r.cx.capture_screenshot(r.window.into()).unwrap();
+    let foreground = r.edit(|view, w, cx| {
+        view.still = false;
+        cx.notify();
+        (w.is_visible(), w.is_window_active(), cx.reduce_motion())
+    });
+    r.draw();
+    let after = r.cx.capture_screenshot(r.window.into()).unwrap();
+    let mut changed = 0;
+    for y in 90..390 {
+        for x in 660..997 {
+            if before
+                .get_pixel(x, y)
+                .0
+                .iter()
+                .zip(after.get_pixel(x, y).0)
+                .any(|(a, b)| a.abs_diff(b) > 10)
+            {
+                changed += 1;
+            }
+        }
+    }
+    println!("presentation={foreground:?} orbit_changed_pixels={changed}");
+    assert!(
+        foreground.0 && foreground.1,
+        "motion must be tested in a foreground window"
+    );
+    if foreground.2 {
+        assert_eq!(
+            changed, 0,
+            "system reduced motion must override the local toggle"
+        );
+    } else {
+        assert!(changed > 1400);
+    }
+    r.observe_idle();
+    // Changing the size of the artwork must not re-rasterize hundreds of
+    // curves. Sweep a succession of distinct client bounds, not a hot size.
+    let mut resize = Vec::new();
+    for i in 0..15 {
+        let then = Instant::now();
+        let wanted = size(px(1060. + i as f32 * 8.), px(670. + i as f32 * 7.));
+        r.edit(|_, w, _| w.resize(wanted));
+        // A test window needs the platform resize notification as well.
+        r.cx.simulate_window_scale_factor_change(r.window.into(), 1.);
+        r.draw();
+        assert_eq!(r.edit(|_, w, _| w.viewport_size()), wanted);
+        resize.push(then.elapsed().as_secs_f64() * 1000.);
+    }
+    stats("home-resize", 5, resize);
+    r.no_requests();
+}
+
 pub(super) fn bench() {
     let selected = std::env::args().nth(2);
     let scenes = ["home", "library", "nodes", "navigate", "quick"];
@@ -292,7 +389,7 @@ pub(super) fn bench() {
     for n in [5, 100, 1000] {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
+            std::sync::Arc::new(atlas::AtlasAssets),
             gpui_platform::current_headless_renderer,
         );
         let frame = many(n);
@@ -349,7 +446,7 @@ impl Harness {
     fn new(frame: Frame) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
-            std::sync::Arc::new(()),
+            std::sync::Arc::new(atlas::AtlasAssets),
             gpui_platform::current_headless_renderer,
         );
         let (sender, requests) = std::sync::mpsc::sync_channel(1);
@@ -537,9 +634,18 @@ pub(super) fn interactions() {
     r.reply(sample());
     assert_eq!(r.edit(|v, _, _| v.phase), LibraryPhase::Ready);
     println!("PASS startup lockout, unreadable store, single retry without replaying any write");
+    if !r.edit(|_, _, cx| cx.reduce_motion()) {
+        r.click(1041., 580.);
+        assert!(!r.edit(|view, _, _| view.still));
+        r.click(1041., 580.);
+        assert!(r.edit(|view, _, _| view.still));
+        r.no_requests();
+        println!("PASS local orbit animation toggles, no subscription or proxy commands");
+    }
     r.observe_idle();
     println!("PASS 10 s simulated idle: 0 view notifications, 0 host reads, positive control 1");
-    r.click(91., 186.);
+    // Rendered at 1120 x 754: centered 44px rail targets, 56px table rows.
+    r.click(37., 172.);
     assert_eq!(r.edit(|v, _, _| v.page), Page::Library);
     r.click(357., 245.);
     let id = Uuid::from_u128(2);
@@ -561,7 +667,7 @@ pub(super) fn interactions() {
     assert_eq!(r.edit(|v, _, _| v.sheet), None);
     // Drop the second row on the first. Only the authenticated host receipt
     // can change the order, never the transient pointer cue.
-    r.drag((266., 245.), (364., 188.));
+    r.drag((135., 237.), (304., 181.));
     assert!(
         matches!(r.request(),Action::Move{id:move_id,anchor} if move_id==id && anchor==Uuid::from_u128(1))
     );
@@ -583,9 +689,9 @@ pub(super) fn interactions() {
         r.edit(|v, _, _| v.frame.state.active),
         Some(Uuid::from_u128(1))
     );
-    r.click(414., 97.);
+    r.click(280., 89.);
     assert_eq!(r.edit(|v, _, _| v.filter), Filter::Attention);
-    r.click(271., 97.);
+    r.click(140., 89.);
     assert_eq!(r.edit(|v, _, _| v.filter), Filter::All);
     r.no_requests();
     println!(

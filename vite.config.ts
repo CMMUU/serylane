@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 // @ts-expect-error process is a nodejs global
@@ -12,27 +10,10 @@ const atlas = process.env.SERYLANE_PREVIEW_EDITION === "atlas";
 // https://vite.dev/config/
 export default defineConfig(async () => ({
 
-  resolve: atlas ? { alias: { "./locale-sources": "/src/atlas-locales.ts" } } : undefined,
+  resolve: atlas ? { alias: { "./locale-sources": "/src/atlas-locales.ts", "./preview-overview": "/src/atlas-overview.ts" } } : undefined,
   plugins: atlas ? [{
     name: "serylane-atlas",
-    // Bake the native night palette into the preview CSS at build time. No
-    // runtime SVG manipulation, shader filter or second network request.
     enforce: "pre",
-    transform(source, id) {
-      if (!id.split("?", 1)[0].endsWith("/src/atlas-manager.css")) return;
-      const asset = (file: string) => {
-        const path = fileURLToPath(new URL("./src-gpui/assets/atlas/" + file, import.meta.url));
-        this.addWatchFile(path);
-        return readFileSync(path, "utf8");
-      };
-      let dusk = asset("pass.svg");
-      for (const pair of asset("dusk.txt").trim().split(/\r?\n/)) {
-        const [from, to] = pair.split(" ");
-        if (!/^[\dA-F]{6} [\dA-F]{6}$/.test(pair)) throw new Error("Invalid Atlas palette");
-        dusk = dusk.replaceAll(from, to);
-      }
-      return source.replace("/* atlas-dusk */ none", 'url("data:image/svg+xml,' + encodeURIComponent(dusk) + '")');
-    },
     transformIndexHtml: {
       order: "pre",
       handler(html, ctx) {
