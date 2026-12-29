@@ -9,8 +9,10 @@ assert.ok(Number.isInteger(port) && port > 1023 && port < 65536);
 const base = "http://127.0.0.1:" + port, out = process.argv[3];
 if (out) await mkdir(out, { recursive: true });
 const languages = JSON.parse(await readFile(new URL("../locales/manifest.json", import.meta.url)));
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
-const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE || undefined });
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const engine = process.env.PLAYWRIGHT_ENGINE || "chromium";
+assert.ok(["chromium", "webkit"].includes(engine));
+const browser = await playwright[engine].launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE || undefined });
 const page = await browser.newPage({ viewport: { width: 1260, height: 812 }, locale: "zh-CN" });
 page.setDefaultTimeout(11000);
 const errors = [], external = [], layouts = [];
@@ -75,7 +77,7 @@ try {
   const views = await page.locator(".nav-item").evaluateAll(items => items.map(e => e.dataset.view));
   assert.equal(views.length, 11);
   const palette = page.locator("#atlas-jump"), query = page.locator("#atlas-query");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("Meta+k");
   await query.waitFor();
   assert.equal(await page.locator("#atlas-options [role=option]").count(), 11);
   await page.keyboard.press("ArrowDown");
@@ -186,7 +188,10 @@ try {
   await profiles.nth(0).click();
   const calls = await page.evaluate(() => JSON.parse(document.documentElement.dataset.fixtureButtonFeedback).calls);
   assert.equal(calls.filter(c => c.command === "get_profile_details" && c.args.profileId === "fixture-table-0").length, 1);
-  await profiles.nth(2).click();
+  // A pointer click on macOS need not focus a button. Test the keyboard case
+  // explicitly: focus a different row, press Enter, and keep it through both replies.
+  await profiles.nth(2).focus();
+  await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.getElementById("profile-detail-title").textContent === "旅行备用");
   await gate("release", "success");
   await held(0);

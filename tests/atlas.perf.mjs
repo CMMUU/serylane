@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build, preview } from "vite";
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const playwright = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const engine = process.env.PLAYWRIGHT_ENGINE || "chromium";
+assert.ok(["chromium", "webkit"].includes(engine));
+assert.ok(engine === "chromium" || !process.argv.includes("--navigation"),
+  "--navigation uses Chromium's performance counters");
 const root = process.cwd();
 const report = process.argv[2];
 assert.ok(report, "Pass a new JSON file path for the report");
@@ -184,15 +188,15 @@ async function run(browser, base) {
   }
   assert.deepEqual(errors, []);
   assert.deepEqual(outside, []);
-  await writeFile(report, JSON.stringify({ js, startups, scenes, cycles, errors, outside }, null, 2), { flag: "wx" });
+  await writeFile(report, JSON.stringify({ engine, js, startups, scenes, cycles, errors, outside }, null, 2), { flag: "wx" });
 }
 let server, browser;
 try {
   await build({ ...vite, plugins: [stress] });
   server = await preview({ ...vite, preview: { host: "127.0.0.1", port: 15713, strictPort: false, open: false } });
-  browser = await chromium.launch({
+  browser = await playwright[engine].launch({
     executablePath: process.env.PLAYWRIGHT_EXECUTABLE || undefined, headless: true,
-    args: ["--disable-background-networking", "--disable-sync", "--disable-component-update"],
+    args: engine === "chromium" ? ["--disable-background-networking", "--disable-sync", "--disable-component-update"] : [],
   });
   await run(browser, "http://127.0.0.1:" + server.httpServer.address().port);
 } finally {

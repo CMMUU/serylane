@@ -38,6 +38,7 @@ Atlas 是 Serylane 的预览设计名。这一页描述 `dev/preview-native-form
 - 读取：临时库 100 份不同的合成 YAML，首读后重复 20 次、3 轮取中位数。新首次快照略慢，放到后台读取；重复读取不再为纯读取指令读两遍。只按当次实际源内容摘要复用节点数，最多 2,048 项，变更、损坏、删除后不沿用旧数。写操作和可能产生部分结果的失败仍重新读回。
 - 管理页：Vite 生产构建、回环服务与无头 Chromium，1250 × 800，隔离宿主模拟。首屏丢弃首次、取 10 个新上下文的中位数。切页预热 2 次、测 10 次，点击处理不含异步网络与显示；双 rAF 只是调度近似。旧版重建整页，预览只挂载当前页。另测所有 1,000 个 ID 顺序、搜索及 40 页访问，避免把少显示数据算成提速。
 - **快速切页补测**：另外对比第一轮 Atlas（`ae97bdf`）与本轮，不把这组数据算成 0.1.3 的基线。1,000 条订阅外加本地 YAML，11 页轮换预热两轮、再各测 20 轮（220 次）。配置页每次进入到下一次 rAF 的 P95 从 53.6 ms 降到 8.4 ms，Chromium 记录到的长任务从 2 次降到 0 次。末轮回收后 DOM 节点计数从 32,868 降至 13,628；JS 堆从约 5.69 MB 到 5.82 MB，不代表全进程内存降低。档案栏复用分页逻辑，选择器内容不变时不再重建选项。另覆盖过期响应、连点去重、窄屏 11 语种、从第 40 页跳转和键盘聚焦。
+- **WebKit 补测**：同机 Playwright WebKit 27.2，同一份生产构建和 1,000 条数据，重复进入订阅的处理 P50 / P95 从 1,262 / 1,375 ms 降至 4 / 5 ms；到第二次 rAF 的 P50 从 1,588 ms 降至 33 ms。这是测试引擎调度指标，不是实机 WebView 完成上屏的时间。
 - 变更不涉及正式代理、TUN、系统代理、路由策略或应用升级。macOS 离屏与 Chromium 检查不替代各平台实机、正式公证或网络验收。
 
 ## 如何复测
@@ -59,6 +60,7 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=1 cargo test --release --locked --manifest-path 
 
 ```sh
 SERYLANE_PREVIEW_EDITION=atlas node tests/atlas.perf.mjs /tmp/atlas-run.json --navigation
+PLAYWRIGHT_ENGINE=webkit SERYLANE_PREVIEW_EDITION=atlas node tests/atlas.perf.mjs /tmp/atlas-wk.json
 SERYLANE_PREVIEW_EDITION=atlas npm run build
 SERYLANE_PREVIEW_EDITION=atlas npx --no-install vite --host 127.0.0.1 --port 15713 --strictPort
 # 在另一个终端：
