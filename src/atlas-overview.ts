@@ -233,7 +233,11 @@ export function mountOverview(): OverviewExtension {
     const waiting = busy && presentation?.state === "checking";
     powerButton.setAttribute("aria-busy", String(waiting || target.getAttribute("aria-busy") === "true"));
     change.disabled = busy || !group;
-    put(element("span", powerButton), disconnect ? orbitCopy().disconnect : orbitCopy().start);
+    const label = element("span", powerButton);
+    const copy = orbitCopy();
+    const otherAction = disconnect ? copy.start : copy.disconnect;
+    if (label.dataset.otherAction !== otherAction) label.dataset.otherAction = otherAction;
+    put(label, disconnect ? copy.disconnect : copy.start);
   }
   powerButton.addEventListener("click", () => {
     const target = powerButton.dataset.action === stop.id ? stop : start;

@@ -1,7 +1,7 @@
 // Headless, synthetic IPC only. Run against Vite with SERYLANE_PREVIEW_EDITION=atlas.
 // node tests/atlas-orbit.browser.mjs <port> [screenshot directory]
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 const port = Number(process.argv[2]), out = process.argv[3];
 assert(Number.isInteger(port) && port > 1023 && port < 65536);
@@ -70,6 +70,57 @@ const open = async (theme = "dark", extra = "") => {
   await waitText(".orbit-route span:last-child", "AI 工具路由");
   await page.waitForSelector(".orbit-desk:not([data-still])");
 };
+
+// Optional slower matrix: use the real language selector and both directions
+// of the control. Measure relative to the hero, not the native title bar.
+async function checkLocalizedAnchors() {
+  const languages = JSON.parse(await readFile(new URL("../locales/manifest.json", import.meta.url), "utf8"));
+  const widths = [1240, 960, 816, 680, 1096];
+  const button = page.locator("#orbit-power");
+  const positions = async () => {
+    const boxes = [];
+    for (const width of widths) {
+      await page.setViewportSize({width, height: 706});
+      await page.evaluate(() => document.fonts.ready);
+      const rect = await button.evaluate(el => {
+        const {x, y, width, height} = el.getBoundingClientRect();
+        const origin = el.closest(".orbit-hero").getBoundingClientRect();
+        return {x:x-origin.x, y:y-origin.y, width, height, label:el.textContent.trim(),
+          overflow:el.scrollWidth > el.clientWidth + 1};
+      });
+      assert(!rect.overflow);
+      // The invisible width reservation must not affect the accessible name.
+      assert.equal(await page.getByRole("button", {name:rect.label, exact:true}).and(button).count(), 1);
+      boxes.push(rect);
+    }
+    return boxes;
+  };
+  await page.emulateMedia({reducedMotion:"reduce"});
+  for (const {id} of languages) {
+    await move("settings");
+    await page.locator("#settings-language").selectOption(id);
+    await page.waitForFunction(id => document.documentElement.lang === id &&
+      !document.querySelector("#settings-language").disabled, id);
+    await move("overview");
+    await phase("live");
+    await waitText(".orbit-route strong", "32 ms");
+    const on = await positions();
+    await button.click();
+    await phase("idle");
+    await page.waitForSelector("#orbit-node.muted");
+    const off = await positions();
+    for (const [i, width] of widths.entries()) {
+      assert.notEqual(on[i].label, off[i].label);
+      for (const key of ["x", "y", "width", "height"]) {
+        assert(Math.abs(on[i][key] - off[i][key]) < 1, id + " " + width + "px: unstable " + key);
+      }
+    }
+    await button.click();
+    await phase("live");
+  }
+  console.log("PASS localized power controls", languages.length * widths.length);
+}
+
 try {
   await open();
   await waitText("#orbit-node", "日本 · 东京 01");
@@ -155,21 +206,37 @@ try {
   await take("toolbar");
   await page.keyboard.press("Escape");
   assert.equal(await page.locator(".orbit-core").getAttribute("aria-expanded"), "false");
-  await page.locator("#orbit-power").evaluate(button => { button.click(); button.click(); });
+  // A real pointer can miss the second click if the inactive headline shrinks
+  // or if the primary button's padding is conditional on its enabled state.
+  const power = page.locator("#orbit-power");
+  const bounds = await power.boundingBox();
+  assert(bounds);
+  async function checkAnchor(phase) {
+    const next = await power.boundingBox();
+    assert(next);
+    for (const key of ["x", "y", "width", "height"]) {
+      assert(Math.abs(bounds[key] - next[key]) < 1, phase + " moved the control: " +
+        JSON.stringify({bounds, next}));
+    }
+  }
+  await power.evaluate(button => { button.click(); button.click(); });
   await phase("link");
   assert(await page.locator("#orbit-power").isDisabled());
   assert.equal(await page.locator("#orbit-power").getAttribute("aria-busy"), "true");
   assert(await page.locator("#orbit-choose").isDisabled());
+  await checkAnchor("pending");
   await phase("idle");
   await page.waitForSelector("#orbit-power:not(:disabled)");
   await checkCount(1);
   assert.equal(await page.locator("#orbit-power").getAttribute("aria-busy"), "false");
   assert((await pose()).every(a => a[1] === "paused"));
   assert(await page.locator(".orbit-motion").isHidden());
+  await checkAnchor("off");
   await take("disconnected");
-  await click("#orbit-power");
+  await page.mouse.click(bounds.x + bounds.width * .76, bounds.y + bounds.height * .8);
   await phase("link");
   await phase("live");
+  await checkAnchor("on");
   await checkCount(2);
   await waitText(".orbit-status time", "00:00:00");
   await click('label[for="home-tun"]');
@@ -215,6 +282,7 @@ try {
   assert.equal(await page.locator(".orbit-desk").getAttribute("data-still"), "");
   await lifecycle(11, "open");
   await page.waitForSelector(".orbit-desk:not([data-still])");
+  if (process.env.ATLAS_CHECK_ANCHORS === "1") await checkLocalizedAnchors();
   assert.deepEqual(errors, []);
   console.log("PASS node change verified on return, day appearance, no external requests");
 } catch (error) {

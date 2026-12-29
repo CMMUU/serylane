@@ -28,14 +28,17 @@
 .orbit-status strong { color: var(--muted); font-weight: 620; display: flex; align-items: center; gap: 7px; }
 .orbit-status time, .orbit-live { font: 520 12px/18px var(--mono); letter-spacing: 1px; }
 [data-edition="atlas"] #orbit-node {
-  font-size: clamp(34px, 3.92vw, 57px); min-height: 1.22em; line-height: 1.25; font-weight: 710;
+  /* Keep the same line box while the name gives way to the smaller idle label. */
+  --headline: clamp(34px, 3.92vw, 57px);
+  font-size: var(--headline); line-height: calc(1.25 * var(--headline)); font-weight: 710;
+  min-height: calc(1.25 * var(--headline));
   letter-spacing: -.038em; margin: clamp(18px, 3.1vh, 36px) 0 8px; padding: 0; color: var(--text);
   max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: plaintext;
 }
-[data-edition="atlas"] #orbit-node.long { font-size: clamp(22px, 2.65vw, 39px); min-height: clamp(43px,4.875vw,71px); line-height: 1.7; }
+[data-edition="atlas"] #orbit-node.long { font-size: clamp(22px, 2.65vw, 39px); }
 [data-edition="atlas"] #orbit-node.muted { font-size: clamp(22px, 2.85vw, 36px); }
 [data-edition="atlas"] #orbit-node.reject { color: var(--danger); }
-.orbit-route { display: flex; flex-wrap: wrap; align-items: baseline; color: var(--muted); font-size: 14px; line-height: 21px; }
+.orbit-route { display: flex; min-height: 21px; flex-wrap: wrap; align-items: baseline; color: var(--muted); font-size: 14px; line-height: 21px; }
 .orbit-route :empty { display: none; }
 .orbit-route strong { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 630; }
 .orbit-route > :not(:empty) ~ span:not(:empty)::before { content: "·"; padding-inline: 8px; }
@@ -52,7 +55,13 @@
 .orbit-actions button:not(:disabled):hover { background: var(--hover); border-color: var(--input-line); }
 .orbit-actions button:not(:disabled):active { transform: translateY(1px); }
 .orbit-actions :is(#orbit-choose,[data-action=global-start]):not(:disabled) {
-  background: var(--primary-background); color: var(--on-primary); border-color: transparent; padding-inline: clamp(14px,2vw,26px);
+  background: var(--primary-background); color: var(--on-primary); border-color: transparent;
+}
+/* Switching emphasis must not move either hit target. Reserve the wider of
+   Connect and Disconnect in the current locale without measuring text in JS. */
+.orbit-actions #orbit-choose { padding-inline: clamp(14px,2vw,26px); }
+#orbit-power > span::after {
+  content: attr(data-other-action); display: block; visibility: hidden; overflow: hidden; height: 0;
 }
 .orbit-actions :is(#orbit-choose,[data-action=global-start]):not(:disabled):hover { background: var(--primary-hover); }
 .orbit-actions [aria-busy=true] { cursor: progress; }
@@ -188,7 +197,7 @@
   .orbit-art { inset-inline-start: 86%; opacity: .42; scale:.66; transform-origin: 0 50%; }
   .orbit-primary { width: 80%; }
   .orbit-live { font-size: 10px; }
-  .orbit-actions button { padding-inline: 10px; }
+  .orbit-actions button, .orbit-actions #orbit-choose { padding-inline: 10px; }
 }
 /* Quiet until the pointer enters the artwork or keyboard focus reaches it. */
 button.orbit-motion {
