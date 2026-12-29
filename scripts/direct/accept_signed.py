@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
-import tempfile
 import time
 import tarfile
 from formats import name, FORMATS, run
@@ -206,9 +205,7 @@ def exercise(package, target, stable, other, data, wizard, prior=False):
     before, untouched, saved = map(fingerprint, (target, other, data))
     backup = backup_path(ci.tx.workspace(target))
     manifest = json.loads((directory / "direct.json").read_bytes())
-    if stable and OS == "windows":
-        require(len(manifest["old"]) == 3)
-        require(len({v[1] for v in manifest["old"]}) == 3)
+    predecessor.check_distribution_history(manifest, channel, OS, ci.ARCH)
     require(before in manifest["old"])
     negative_cases(cli, directory, before, data, saved)
     cli[0] = wizard
@@ -282,6 +279,5 @@ def main(root):
 
 
 if __name__ == "__main__":
-    ci.runner()
-    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"], prefix="signed-") as tmp:
-        main(Path(tmp).resolve())
+    with ci.runner_workspace("signed-") as tmp:
+        main(tmp)

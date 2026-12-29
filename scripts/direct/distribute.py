@@ -10,7 +10,7 @@ import tarfile
 import zipfile
 
 import native_ci as ci
-from predecessor import append_history
+from predecessor import append_history, check_distribution_history
 from install import ARCH, OS, ROOT, VERSION, PREVIEW, fingerprint, probe, require, target_payload
 
 FEATURES = ("--features", "live-preview")
@@ -133,6 +133,7 @@ def pack():
         require(manifest["identity"] == [OS, ARCH, ch, VERSION])
         probe(payload, stable)
         manifest["new"] = fingerprint(payload)
+        check_distribution_history(manifest, ch, OS, ARCH)
         path.write_bytes(json.dumps(manifest, indent=2).encode())
     with tarfile.open(ROOT / (NAME + ".tar"), "w") as tar:
         tar.add(OUT, arcname=NAME)

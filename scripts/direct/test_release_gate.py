@@ -1,8 +1,10 @@
 """Offline regression checks for signed overlay inputs and restart evidence."""
 from pathlib import Path
+import errno
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import accept_signed as gate
@@ -11,6 +13,64 @@ import distribute as dist
 
 
 class ReleaseGate(unittest.TestCase):
+    def test_only_macos_late_entry_cleanup_is_retried(self):
+        ci = gate.ci
+        with tempfile.TemporaryDirectory() as parent, patch.dict(ci.os.environ, RUNNER_TEMP=parent), \
+                patch.object(ci, "runner") as guard, patch.object(ci, "OS", "macos"), \
+                patch.object(ci.time, "sleep") as pause:
+            rmdir = ci.os.rmdir
+
+            def late_entry(path, *args, **kwargs):
+                if Path(path).resolve() == owned and not pause.called:
+                    (owned / "late").write_text("only in test")
+                    if ci.os.name == "nt":
+                        raise OSError(errno.ENOTEMPTY, "simulated Mac directory race")
+                return rmdir(path, *args, **kwargs)
+
+            with patch.object(ci.os, "rmdir", side_effect=late_entry):
+                with ci.runner_workspace("overlay-") as owned:
+                    (owned / "data").write_bytes(b"fixture")
+            self.assertFalse(owned.exists())
+            guard.assert_called_once()
+            pause.assert_called_once_with(0.15)
+
+    def test_cleanup_retries_are_bounded_and_do_not_mask_test_failures(self):
+        ci = gate.ci
+        with tempfile.TemporaryDirectory() as parent, patch.dict(ci.os.environ, RUNNER_TEMP=parent), \
+                patch.object(ci, "runner"), patch.object(ci, "OS", "macos"), \
+                patch.object(ci.time, "sleep") as pause:
+            with self.assertRaisesRegex(OSError, "test body"):
+                with ci.runner_workspace("signed-"):
+                    raise OSError(errno.ENOTEMPTY, "test body")
+            pause.assert_not_called()
+            for system, code, retries in (("macos", errno.ENOTEMPTY, 3),
+                                         ("macos", errno.EACCES, 0),
+                                         ("linux", errno.ENOTEMPTY, 0)):
+                with self.subTest(system=system, code=code):
+                    with patch.object(ci, "OS", system), patch.object(ci.shutil, "rmtree",
+                            side_effect=OSError(code, "still busy")) as remove:
+                        pause.reset_mock()
+                        with self.assertRaisesRegex(OSError, "still busy"):
+                            with ci.runner_workspace("signed-"):
+                                pass
+                        self.assertEqual(pause.call_count, retries)
+                        self.assertEqual(remove.call_count, retries + 1)
+
+    def test_cleanup_refuses_a_replaced_or_mounted_workspace(self):
+        ci = gate.ci
+        with tempfile.TemporaryDirectory() as parent, patch.object(ci, "OS", "macos"), \
+                patch.object(ci.time, "sleep"):
+            with tempfile.TemporaryDirectory(dir=parent) as root:
+                owner = Path(root)
+                other = Path(parent)
+                with patch.object(ci.shutil, "rmtree", side_effect=OSError(errno.ENOTEMPTY, "late")) as remove:
+                    for original, mounted in ((other.stat(), False), (owner.stat(), True)):
+                        remove.reset_mock()
+                        with patch.object(ci.os.path, "ismount", return_value=mounted), self.assertRaises(ValueError):
+                            temp = SimpleNamespace(name=root, cleanup=lambda: ci.shutil.rmtree(root))
+                            ci.cleanup_workspace(temp, original)
+                        remove.assert_called_once_with(root)
+
     def test_native_version_and_historical_coverage(self):
         import predecessor as prior
         import formats
@@ -45,6 +105,28 @@ class ReleaseGate(unittest.TestCase):
                 self.assertEqual(len(manifest["old"]), 3)
             with self.assertRaises(ValueError):
                 prior.append_history(dict(old=[], new=installed), channel, older)
+
+    def test_distribution_histories_match_each_platform_and_channel(self):
+        import predecessor as prior
+        for system in ("macos", "windows", "linux"):
+            for arch in ("x86_64", "aarch64"):
+                for channel in prior.CHANNELS:
+                    with self.subTest(system=system, arch=arch, channel=channel):
+                        pins = prior.installed_fingerprint(channel, system, arch)
+                        originals = [[1, "host-NSIS"], [2, "host-MSI"]] if system == "windows" else [[1, "host"]]
+                        if channel == "preview":
+                            originals = [[1, "0.1.0"], [2, "0.1.1"]]
+                        history = [*originals, [3, "0.1.2"], pins]
+                        current = [4, "0.1.4"]
+                        args = channel, system, arch
+                        prior.check_distribution_history(dict(old=history, new=current), *args)
+                        other = "aarch64" if arch == "x86_64" else "x86_64"
+                        wrong = prior.installed_fingerprint(channel, system, other)
+                        for bad in (history[1:], history[:-1], [current, *history],
+                                    [*originals, [9, originals[0][1]], pins],
+                                    [*history[:-1], wrong], [*originals, current, pins]):
+                            with self.assertRaises(ValueError):
+                                prior.check_distribution_history(dict(old=bad, new=current), *args)
 
     def test_intermediate_backup_is_verified_before_using_the_old_wizard(self):
         import predecessor as prior

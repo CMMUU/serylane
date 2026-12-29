@@ -44,6 +44,18 @@ def append_history(manifest, channel, older):
     manifest["old"].extend((older, installed))
 
 
+def check_distribution_history(manifest, channel, system, arch):
+    # Distribution includes BOTH Windows host installations (NSIS, MSI).
+    # In contrast, the earlier per-installer rehearsal only has one of them.
+    require(channel in CHANNELS and system in ("macos", "windows", "linux"))
+    require(arch in ("aarch64", "x86_64"))
+    originals = 2 if channel == "preview" or system == "windows" else 1
+    history = manifest["old"]
+    require(len(history) == originals + 2)  # originals + 0.1.2 + 0.1.3
+    require(history[-1] == installed_fingerprint(channel, system, arch))
+    require(len({pair[1] for pair in [*history, manifest["new"]]}) == len(history) + 1)
+
+
 def wizard(root, asset):
     if OS == "windows":
         return asset

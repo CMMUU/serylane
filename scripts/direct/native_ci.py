@@ -1,4 +1,6 @@
 """Verified old installers -> actual instrumented builds. Disposable GitHub runners only."""
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -32,6 +34,44 @@ def runner():
             os.environ.get("GITHUB_REF") == "refs/heads/dev/preview-native-formats")
     require(ARCH in ("aarch64", "x86_64"))
     require(os.environ["RUNNER_ARCH"] == ("ARM64" if ARM else "X64"))
+
+
+def cleanup_workspace(temp, original):
+    # A late directory entry can race the final rmdir on a Mac. Retry only
+    # cleanup of this particular CI directory, never any installer operation.
+    root = Path(temp.name)
+    delays = (0.15, 0.45, 1.0)
+    for attempt in range(len(delays) + 1):
+        try:
+            if attempt:
+                # The original TemporaryDirectory finalizer is already detached.
+                shutil.rmtree(root)
+            else:
+                temp.cleanup()
+            require(not os.path.lexists(root))
+            return
+        except OSError as exc:
+            if OS != "macos" or exc.errno != errno.ENOTEMPTY or attempt == len(delays):
+                raise
+            time.sleep(delays[attempt])
+            if not os.path.lexists(root):
+                return
+            require(not root.is_symlink() and os.path.samestat(root.stat(), original))
+            require(not any(os.path.ismount(root / v) for v in ("volume", "prior-volume")))
+            print("macOS temporary directory still populated; cleanup retry", attempt + 1, flush=True)
+
+
+@contextmanager
+def runner_workspace(prefix):
+    runner()
+    require(prefix in ("signed-", "overlay-"))
+    temp = tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"], prefix=prefix)
+    root = Path(temp.name).resolve()
+    original = root.stat()
+    try:
+        yield root
+    finally:
+        cleanup_workspace(temp, original)
 
 
 def data_directory():
@@ -358,8 +398,7 @@ def main(root):
 
 
 if __name__ == "__main__":
-    runner()
-    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"], prefix="overlay-") as temp:
-        main(Path(temp).resolve())
+    with runner_workspace("overlay-") as temp:
+        main(temp)
         # Transfer only synthetic storage to the fresh signed-package runners.
-        shutil.make_archive(str(ROOT / "seed"), "tar", Path(temp) / "seed")
+        shutil.make_archive(str(ROOT / "seed"), "tar", temp / "seed")
