@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 const source=readFileSync(new URL('../src/node-test.ts',import.meta.url),'utf8');
 const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
-const {mountNodeTest,sameNodeTestScope,nodeTestSummary}=await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const {mountNodeTest,sameNodeTestScope,nodeTestSummary,testProgressGate}=await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 const gridJs=ts.transpileModule(readFileSync(new URL('../src/manual-outbound.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 const {nodeGridMarkup}=await import(`data:text/javascript;base64,${Buffer.from(gridJs).toString('base64')}`);
 const scope={profileId:'p',revisionId:'r',modeRevision:'m',runtimePid:2,runtimeStartedAt:'2026-10-13T00:00:00Z',routingMode:'rule'};
@@ -111,4 +111,24 @@ test('late same-name reply cannot overwrite or unlock a current-scope speed test
  assert.equal(f.manager.pendingSingles().size,0);
  assert.deepEqual(f.manager.results(),[{name:'A',state:'unavailable',delayMs:null}]);
  assert.deepEqual(await f.manager.runSingle('G','A',async()=>({delay:20})),{kind:'complete',delayMs:20});
+});
+
+test("one active tick per 800 ms; idle, hidden and changed contexts use the right cadence", () => {
+  const shouldRead = testProgressGate();
+  let idle=0, active=0, hidden=0;
+  for (let i=0;i<50;i++) {
+    if (shouldRead(scope,800*i,false)) idle++;
+  }
+  for (let i=50;i<100;i++) {
+    if (shouldRead(scope,800*i,true)) active++;
+  }
+  for (let i=100;i<150;i++) {
+    if (shouldRead(null,800*i,true)) hidden++;
+  }
+  assert.deepEqual([idle,active,hidden],[10,50,0]);
+  assert.ok(shouldRead(scope,120000,false));
+  assert.ok(!shouldRead(scope,120001,false));
+  assert.ok(shouldRead({...scope,revisionId:'r2'},120002,false));
+  assert.ok(shouldRead({...scope,revisionId:'r2',kind:'ai'},120003,false));
+  assert.ok(shouldRead({...scope,revisionId:'r2',kind:'ai'},120004,true));
 });

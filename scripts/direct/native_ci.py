@@ -100,7 +100,8 @@ def candidate(root, old, previews):
         build_portable.build(package, [old], previews)
         return package, old, previews
     subprocess.run(["cargo", "build", "--all-features", "--locked"], cwd=ROOT / "src-gpui", check=True)
-    subprocess.run(["npm", "run", "build"], check=True)
+    subprocess.run(["npm", "run", "build"], check=True,
+                   env=dict(os.environ, SERYLANE_PREVIEW_EDITION="atlas"))
     subprocess.run(["codesign", "--force", "--sign", "-", ROOT / "src-gpui/target/debug/serylane-gpui-preview"], check=True)
     digest = hashlib.sha256((ROOT / "src-gpui/target/debug/serylane-gpui-preview").read_bytes()).hexdigest()
     subprocess.run(["cargo", "build", "--locked", "--manifest-path", "src-tauri/Cargo.toml",

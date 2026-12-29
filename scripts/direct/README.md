@@ -1,5 +1,7 @@
 # Serylane GPUI 0.1.3 原生安装候选
 
+> 下面记录的是 0.1.3 安装与验收流程。当前预览分支上的 [Atlas 新界面](../../src-gpui/ATLAS.md) 不在这些历史安装包内。
+
 [安装、通道和回退说明](INSTALL.zh-CN.md) · [0.1.2 历史材料](https://github.com/CMMUU/serylane/tree/1da8fe4637773239e8797a8e248e92edf0e75bd7/scripts/direct)
 
 开发分支的 CI 先用一次性密钥演练。指定前序提交的全部原生作业通过后，独立作业才构建签名候选和验收最终安装器。CI 不自动创建标签或发布。正式宿主保持 0.7.54 和原更新协议。独立发行构建使用 live-preview。旧内容样例仅用于开发和冒烟测试。0.1.2 ZIP 是核验旧基线的输入。

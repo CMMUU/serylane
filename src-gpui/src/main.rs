@@ -1020,15 +1020,23 @@ impl Render for Preview {
             .theme_override
             .map(|mode| self.settings.temporary_palette(mode))
             .unwrap_or_else(|| self.settings.palette());
+        // Fixture routes share the native shell, not the live library or host commands.
+        let ink = if self.visible_theme() == ThemeMode::Purple {
+            atlas::IRIS
+        } else if p.text > 0x808080 {
+            atlas::NIGHT
+        } else {
+            atlas::DAY
+        };
         let mut p = p;
-        if self.selected == navigation::SUBSCRIPTIONS {
-            let dark = p.text > 0x808080;
-            p.bg = if dark { 0x101012 } else { 0xffffff };
-            p.panel = if dark { 0x17171b } else { 0xf7f8fd };
-            p.soft = if dark { 0x28283c } else { 0xeeeeff };
-            p.accent = if dark { 0xa5a4ff } else { 0x5145de };
-            p.line = if dark { 0x33333d } else { 0xdfe2ef };
-        }
+        p.bg = ink.canvas;
+        p.text = ink.strong;
+        p.panel = ink.rail;
+        p.soft = ink.tint;
+        p.muted = ink.quiet;
+        p.line = ink.line;
+        p.accent = ink.blue;
+        p.success = ink.positive;
         let compact = navigation::compact(f32::from(window.viewport_size().width));
         let sidebar = sidebar_region()
             .flex()
@@ -1039,9 +1047,27 @@ impl Render for Preview {
             .track_scroll(&self.sidebar_viewport.scroll)
             .gap_1()
             .p_3()
-            .w(px(if compact { 118. } else { 196. }))
+            .w(px(if compact { 124. } else { 210. }))
+            .border_r_1()
+            .border_color(rgb(p.line))
             .bg(rgb(p.panel))
-            .child(div().flex_shrink_0().px_2().py_3().text_lg().child("Serylane Preview"));
+            .child(
+                atlas::row()
+                    .flex_shrink_0()
+                    .px_1()
+                    .py_2()
+                    .gap_2()
+                    .child(atlas::logo(if compact { 26. } else { 42. }))
+                    .child(
+                        atlas::col()
+                            .child(atlas::bold(
+                                "Serylane",
+                                if compact { 13. } else { 18. },
+                                ink.strong,
+                            ))
+                            .child(atlas::bold("ATLAS", 10., ink.blue)),
+                    ),
+            );
         let sidebar = sidebar.children(SIDEBAR_SECTIONS.into_iter().map(|(id, label, indices)| {
             let measurement = SidebarViewport {
                 scroll: self.sidebar_viewport.scroll.clone(),
@@ -1054,9 +1080,22 @@ impl Render for Preview {
             sidebar_section(measured, &p, id, label).children(indices.map(|index| {
                 let label = navigation::PAGES[index];
                 sidebar_page_item(index, label, index == self.selected)
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .flex_shrink_0()
-                    .px_2()
-                    .py_1()
+                    .px(px(if compact { 5. } else { 12. }))
+                    .py(px(8.))
+                    .text_size(px(if compact { 12. } else { 14. }))
+                    .child(atlas::icon(
+                        atlas::Glyph::for_page(index),
+                        if compact { 15. } else { 18. },
+                        if index == self.selected {
+                            ink.blue
+                        } else {
+                            ink.body
+                        },
+                    ))
                     .rounded(px(10.))
                     .border_1()
                     .border_color(transparent_black())
@@ -1101,10 +1140,8 @@ impl Render for Preview {
                     .items_center()
                     .child(
                         div()
-                            .text_xl()
-                            .when(self.selected == navigation::SUBSCRIPTIONS, |el| {
-                                el.font_weight(gpui::FontWeight::BOLD)
-                            })
+                            .text_size(px(23.))
+                            .font_weight(gpui::FontWeight::BOLD)
                             .child(navigation::PAGES[self.selected]),
                     )
                     .child(
@@ -1383,6 +1420,7 @@ fn smoke(handle: gpui::WindowHandle<Preview>, visible: bool, cx: &mut App) {
     .detach();
 }
 
+mod atlas;
 mod dashboard;
 fn main() {
     dashboard::dispatch();
@@ -1427,8 +1465,9 @@ fn open_preview(
     cx.open_window(
         WindowOptions {
             app_id: Some("com.cmmuu.serylane.gpui.preview".into()),
+            icon: atlas::window_icon(),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Serylane GPUI Preview".into()),
+                title: Some(atlas::WINDOW_TITLE.into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),

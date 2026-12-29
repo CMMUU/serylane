@@ -57,7 +57,8 @@ def build():
     if OS == "macos":
         clean(DASH)
         digest = hashlib.sha256(DASH.read_bytes()).hexdigest()
-        subprocess.run(["npm", "run", "build"], check=True)
+        subprocess.run(["npm", "run", "build"], check=True,
+                       env=dict(os.environ, SERYLANE_PREVIEW_EDITION="atlas"))
         subprocess.run(["cargo", "build", "--locked", "--release", "--manifest-path",
                         "src-tauri/Cargo.toml", "--features", "tauri/custom-protocol",
                         "--bin", "serylane"], check=True,

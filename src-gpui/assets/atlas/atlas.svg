@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>Serylane Atlas — Switchback</title>
+  <defs>
+    <linearGradient id="ocean" x1=".7" x2=".28" y1="0" y2="1">
+      <stop stop-color="#368AFF"/><stop offset=".48" stop-color="#2258ED"/><stop offset="1" stop-color="#1929AC"/>
+    </linearGradient>
+    <radialGradient id="light" cx="1" cy=".2" r=".83">
+      <stop stop-color="#43DAFF" stop-opacity=".85"/><stop offset="1" stop-color="#426EFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2="0" y2="1"><stop stop-color="#C8F6FF" stop-opacity=".8"/><stop offset=".35" stop-color="#6995FF" stop-opacity=".12"/><stop offset="1" stop-color="#0B1973" stop-opacity=".6"/></linearGradient>
+    <linearGradient id="turn" x1=".18" x2=".91" y1=".15" y2=".6">
+      <stop stop-color="#67D2FF"/><stop offset=".4" stop-color="#F2FFFF"/><stop offset="1" stop-color="#91FCFF"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".2" y1=".1" x2=".85" y2=".87">
+      <stop stop-color="#FAFFFF"/><stop offset=".45" stop-color="#fff"/><stop offset="1" stop-color="#98E2FF"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1=".2" x2="1" y2=".8">
+      <stop stop-color="#3079DF"/><stop offset=".32" stop-color="#80EBFF"/><stop offset=".68" stop-color="#A3FDFF"/><stop offset="1" stop-color="#37AEDF"/>
+    </linearGradient>
+    <path id="tile" d="M128 14C176 14 200 14 218 31Q242 53 242 104V152Q242 203 218 225C200 242 176 242 128 242S56 242 38 225Q14 203 14 152V104Q14 53 38 31C56 14 80 14 128 14Z"/>
+    <path id="ribbon" d="M192 59L168 94H111C103 94 100 102 107 105L169 128C195 138 185 164 161 184Q148 196 126 197H60L85 162H143C151 162 153 154 146 151L84 128C58 118 68 92 92 72Q105 60 127 59Z"/>
+    <filter id="shade" x="-.35" y="-.45" width="1.7" height="2"><feGaussianBlur stdDeviation="5"/></filter>
+  </defs>
+  <use href="#tile" fill="#121A55" opacity=".27" transform="translate(0 5)" filter="url(#shade)"/>
+  <use href="#tile" fill="url(#ocean)"/>
+  <use href="#tile" fill="url(#light)" stroke="url(#rim)" stroke-width="2"/>
+  <g transform="translate(2)">
+    <use href="#ribbon" fill="#091252" filter="url(#shade)" opacity=".3" transform="translate(1 7)"/>
+    <use href="#ribbon" fill="url(#fold)"/>
+    <path fill="url(#ice)" d="M192 59L168 94H111C88 94 70 116 84 128C58 118 68 92 92 72Q105 60 127 59Z"/>
+    <path fill="url(#turn)" d="M60 197L85 162H143C166 162 183 140 169 128C195 138 185 164 161 184Q148 196 126 197Z"/>
+    <path d="M192 59L168 94H111M60 197L85 162H143" fill="none" stroke="#fff" stroke-width="1" opacity=".42"/>
+  </g>
+</svg>

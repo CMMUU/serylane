@@ -34,15 +34,40 @@ fn summary(storage: &AppStorage) -> AppResult<[usize; 6]> {
 
 #[path = "../../src-gpui/src/live_protocol.rs"]
 pub(crate) mod live_protocol;
-use live_protocol::{Action, Frame, Row, State, LIMIT};
+use live_protocol::{Action, Frame, Row, State, TestTarget, LIMIT};
 use std::io::{BufRead, BufReader, Read};
+
+fn test_target(
+    settings: &crate::models::AppSettings,
+    mode: crate::models::RoutingMode,
+    policy: bool,
+) -> TestTarget {
+    use crate::{manual_outbound::ProxyMode, models::RoutingMode};
+    if mode == RoutingMode::Direct {
+        return TestTarget::Direct;
+    }
+    match settings.proxy_mode {
+        ProxyMode::Manual if settings.manual_outbound.is_some() => TestTarget::Unavailable,
+        ProxyMode::Manual => TestTarget::Manual,
+        ProxyMode::Ai if policy => TestTarget::Ai,
+        ProxyMode::Ai => TestTarget::Setup,
+    }
+}
 
 fn read_state(app: &tauri::AppHandle, storage: &AppStorage) -> AppResult<State> {
     let state = storage.state()?;
+    let settings = storage.settings()?;
+    let mut target = TestTarget::Unavailable;
     let rows = crate::profile_service::list_subscriptions(app)?
         .into_iter()
         .map(|sub| {
             let p = sub.profile;
+            if state.active_profile_id == Some(p.id)
+                && state.active_revision_id.is_some()
+                && state.active_revision_id == p.active_revision_id
+            {
+                target = test_target(&settings, p.routing_mode, p.openai_policy.enabled);
+            }
             let remaining = sub.latest_metadata.and_then(|m| m.usage).and_then(|u| {
                 Some(
                     u.total_bytes?
@@ -74,7 +99,8 @@ fn read_state(app: &tauri::AppHandle, storage: &AppStorage) -> AppResult<State> 
         rows,
         active: state.active_profile_id,
         revision: state.active_revision_id,
-        mode: storage.settings()?.proxy_mode_revision,
+        mode: settings.proxy_mode_revision,
+        test_target: target,
     })
 }
 
@@ -102,19 +128,15 @@ fn frame(app: &tauri::AppHandle, state: State, notice: &str) -> Frame {
                 Phase::Cancelled => "已取消",
                 Phase::Failed => "失败",
             };
-            let valid = s
-                .nodes
-                .iter()
-                .filter_map(|n| n.delay_ms)
-                .collect::<Vec<_>>();
+            let valid = s.nodes.iter().filter_map(|n| n.delay_ms);
+            let count = valid.clone().count();
             let best = valid
-                .iter()
                 .min()
                 .map(|v| format!("最低 {v} ms"))
                 .unwrap_or_else(|| "暂无延迟数据".into());
             format!(
                 "{kind} · {stage} · 有效 {}/{} · {best}",
-                valid.len(),
+                count,
                 s.nodes.len()
             )
         });
@@ -212,11 +234,19 @@ fn serve(
         notice = if latest != state && !matches!(op, Action::Read) {
             "配置已变化，请核对后重试"
         } else {
-            tauri::async_runtime::block_on(execute(app.clone(), &latest, op))
-                .unwrap_or("操作未完成，请在完整管理界面检查配置和运行状态")
+            tauri::async_runtime::block_on(execute(app.clone(), &latest, op)).unwrap_or(match op {
+                Action::Test { .. } => {
+                    "检测未完成，请在「完整管理」核对代理核心和当前模式。检测不会自动启动代理。"
+                }
+                _ => "操作未完成，请在完整管理界面检查配置和运行状态",
+            })
         };
-        state = read_state(app, storage).ok()?;
-        if !matches!(op, Action::Read) {
+        // The preflight snapshot already is the answer for Read, including progress polls.
+        // Writes still require an independent committed readback before notifying the UI.
+        if matches!(op, Action::Read) {
+            state = latest;
+        } else {
+            state = read_state(app, storage).ok()?;
             use tauri::Emitter;
             let _ = app.emit("gpui-profile-changed", ());
         }
@@ -304,6 +334,37 @@ pub fn open(app: tauri::AppHandle, storage: AppStorage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_offer_the_matching_test_in_the_dashboard() {
+        use crate::{
+            manual_outbound::ProxyMode,
+            models::{AppSettings, RoutingMode},
+        };
+        let mut settings = AppSettings::default();
+        for ai in [false, true] {
+            settings.proxy_mode = if ai { ProxyMode::Ai } else { ProxyMode::Manual };
+            for policy in [false, true] {
+                assert_eq!(
+                    test_target(&settings, RoutingMode::Direct, policy),
+                    TestTarget::Direct
+                );
+                let expected = if !ai {
+                    TestTarget::Manual
+                } else if policy {
+                    TestTarget::Ai
+                } else {
+                    TestTarget::Setup
+                };
+                assert_eq!(test_target(&settings, RoutingMode::Rule, policy), expected);
+                assert_eq!(
+                    test_target(&settings, RoutingMode::Global, policy),
+                    expected
+                );
+            }
+        }
+    }
+
     use crate::{
         manual_outbound::ManualOutbound,
         user_rules::{UserRule, UserRulesDocument, UserRulesRevision},

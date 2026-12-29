@@ -2,6 +2,7 @@
 import { FluentBundle, FluentResource, type FluentVariable } from "@fluent/bundle";
 import manifest from "../locales/manifest.json?raw";
 import type { AppLocale } from "./types";
+import { raw, deferred } from "./locale-sources";
 
 type Language = { id: string; name: string; direction: "ltr" | "rtl"; format: string };
 type Args = Record<string, FluentVariable>;
@@ -14,11 +15,36 @@ export const initialLocale: AppLocale = {
   formatLocale: "zh-CN",
 };
 
-const raw = import.meta.glob<string>("../locales/*.ftl", {
-  eager: true,
-  query: "?raw",
-  import: "default",
-});
+// Only load a build-time manifest entry. A failed read is retryable and never replaces
+// a working catalog. Concurrent requests for the same language share the same import.
+const preparing = new Map<string, Promise<void>>();
+export async function prepareAppLocale(language: string): Promise<void> {
+  if (!languages.some(item => item.id === language)) throw new Error("Invalid application locale");
+  if (language === initialLocale.language || language === "en") return loadAppLocale(language);
+  // Start the fallback and requested packs concurrently. A first render in
+  // zh-Hans needs only the complete source language, already in the entry.
+  await Promise.all([loadAppLocale("en"), loadAppLocale(language)]);
+}
+
+async function loadAppLocale(language: string): Promise<void> {
+  if (catalogs.has(language)) return;
+  const path = `../locales/${language}.ftl`;
+  if (!raw[path] && deferred[path]) {
+    const current = preparing.get(language);
+    if (current) return current;
+    const pending = deferred[path]().then(source => {
+      raw[path] = source;
+      if (!catalog(language)) {
+        delete raw[path];
+        throw new Error("Invalid language pack");
+      }
+    }).finally(() => preparing.delete(language));
+    preparing.set(language, pending);
+    return pending;
+  }
+  if (!catalog(language)) throw new Error("Missing language pack");
+}
+
 const catalogs = new Map<string, Catalog>();
 let active = initialLocale;
 

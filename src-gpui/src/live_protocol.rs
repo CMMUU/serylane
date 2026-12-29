@@ -13,12 +13,25 @@ pub struct Row {
     pub fetched: Option<String>,
     pub ai: bool,
 }
+/// Only the test compatible with the configured proxy mode is offered. Runtime admission
+/// and operation-specific checks are still authoritative in the host when clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestTarget {
+    #[default]
+    Unavailable,
+    Manual,
+    Ai,
+    Setup,
+    Direct,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
     pub rows: Vec<Row>,
     pub active: Option<Uuid>,
     pub revision: Option<Uuid>,
     pub mode: Uuid,
+    #[serde(default)]
+    pub test_target: TestTarget,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {

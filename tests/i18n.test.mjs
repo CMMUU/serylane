@@ -27,7 +27,7 @@ registerHooks({
     const source = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8")
       .replace('"@fluent/bundle"', JSON.stringify(import.meta.resolve("@fluent/bundle")))
       .replace('import manifest from "../locales/manifest.json?raw";', `const manifest = ${JSON.stringify(manifest)};`)
-      .replace(/const raw = import\.meta\.glob<string>\([\s\S]*?\n\}\);/, `const raw = ${JSON.stringify(raw)};`);
+      .replace('import { raw, deferred } from "./locale-sources";', `const raw = ${JSON.stringify(raw)}; const deferred = {};`);
     assert.doesNotMatch(source, /import\.meta\.glob/);
     const compiled = ts.transpileModule(source, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },

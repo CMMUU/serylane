@@ -27,6 +27,11 @@ function createQuotaFormats(locale: string) {
     bytes: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
     scaled: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }),
     percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
+    date: new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }),
+    fullDate: new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }),
+    dateOnly: new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit" }),
+    time: new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    day: new Intl.RelativeTimeFormat(locale, { numeric: "auto" }),
   };
 }
 function quotaNumberFormats() {
@@ -47,7 +52,7 @@ export function subscriptionBytes(value: unknown): string {
 export function subscriptionDate(value: string | null | undefined): string {
   if (!value) return "尚未记录";
   const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat(formatLocale(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date) : "尚未记录";
+  return Number.isFinite(date.getTime()) ? quotaNumberFormats().date.format(date) : "尚未记录";
 }
 
 export function describeSubscriptionUsage(usage: SubscriptionUsage | null | undefined, now = Date.now()) {
@@ -66,7 +71,7 @@ export function describeSubscriptionUsage(usage: SubscriptionUsage | null | unde
     upload, download, total, used, quota, percent, remaining, expired, exhausted,
     progress: percent === null ? null : Math.max(0, Math.min(100, percent)),
     expiryDate: validExpiry,
-    expires: validExpiry ? new Intl.DateTimeFormat(formatLocale(), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(validExpiry) : "服务商未提供有效时间",
+    expires: validExpiry ? quotaNumberFormats().fullDate.format(validExpiry) : "服务商未提供有效时间",
     state: exhausted ? "额度已用尽" : percent !== null && percent >= 90 ? "额度即将用尽" : used === null || quota === null ? "用量信息不完整" : "剩余流量",
   };
 }
@@ -132,9 +137,8 @@ export function subscriptionUpdatedLabel(value: string | null | undefined, now: 
   yesterday.setDate(yesterday.getDate() - 1);
   const day = date.toDateString() === today.toDateString() ? 0 : date.toDateString() === yesterday.toDateString() ? -1 : null;
   if (day === null) return subscriptionDate(value);
-  const locale = formatLocale();
-  return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(day, "day") + " " +
-    new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+  const formats = quotaNumberFormats();
+  return formats.day.format(day, "day") + " " + formats.time.format(date);
 }
 
 export function subscriptionTableMarkup(rows: string): string {
@@ -152,7 +156,7 @@ export function subscriptionTableMarkup(rows: string): string {
 const refreshIcon = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M20 5v5h-5"/><path d="M20 10a8 8 0 1 0 .1 4"/></svg>';
 const moreIcon = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
 
-export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: OpenAiPolicyTask | null, now = Date.now(), refreshing = false, recommendationRank?: number, expanded = false, activatingId: string | null = null): string {
+export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: OpenAiPolicyTask | null, now = Date.now(), refreshing = false, recommendationRank?: number, expanded = false, activatingId: string | null = null, deferDetails = false): string {
   const { profile, summary, latestMetadata, latestValidation, status } = subscription;
   const usageData = status?.usage ?? latestMetadata?.usage;
   const usage = describeSubscriptionUsage(usageData, now);
@@ -189,7 +193,7 @@ export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: 
     : `${usage.used === null ? "—" : escape(compactUsed)} / ${usage.quota === null ? text("额度未提供") : escape(total)}`;
   const percent = usage.percent === null ? null : quotaNumberFormats().percent.format(usage.percent / 100);
   const progress = usage.progress === null ? "" : `<div class="sub-progress"><div class="subscription-usage-track" role="progressbar" aria-label="${label("ui-sub-table-usage", "流量用量")}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usage.progress.toFixed(2)}" aria-valuetext="${escape(percent)}"><span style="width:${usage.progress.toFixed(2)}%"></span></div><span>${escape(percent)}</span></div>`;
-  const expiry = usage.expiryDate ? escape(new Intl.DateTimeFormat(formatLocale(), {year:"numeric",month:"2-digit",day:"2-digit"}).format(usage.expiryDate)) : notProvided();
+  const expiry = usage.expiryDate ? escape(quotaNumberFormats().dateOnly.format(usage.expiryDate)) : notProvided();
   const notice = observationTone ? observation : usage.expired ? "到期时间 · 已到期" : usage.exhausted ? "额度已用尽" : null;
   return `<tbody data-render-key="sub:${id}" data-subscription-group="${id}">
     <tr class="subscription-row${subscription.active ? " is-active" : ""}${warning ? " has-warning" : ""}" data-subscription-id="${id}" tabindex="0"${subscription.active ? ' aria-current="true"' : ''}>
@@ -206,7 +210,7 @@ export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: 
         <button type="button" class="button sub-icon sub-more" data-subscription-action="more" data-profile-id="${id}" aria-label="${moreLabel}" title="${moreLabel}" aria-expanded="${expanded}" aria-controls="${detailId}">${moreIcon}</button>
       </div></td>
     </tr>
-    <tr class="sub-details-row" id="${detailId}"${expanded ? "" : " hidden"}><td colspan="6"><div class="subscription-more-body">
+    <tr class="sub-details-row" id="${detailId}"${expanded ? "" : " hidden"}><td colspan="6">${deferDetails && !expanded ? "" : `<div class="subscription-more-body">
         <div class="sub-detail-status"><strong>${name}</strong><span>${text(observation)}</span></div>
         <dl class="subscription-detail-facts">
           <div><dt>${text("套餐流量")}</dt><dd>${text("已用")} <strong>${escape(used)}</strong> / ${usage.quota === null ? text("额度未提供") : escape(total)}${remaining ? " · " + text(remaining) : ""}</dd></div>
@@ -227,7 +231,7 @@ export function subscriptionRowMarkup(subscription: SubscriptionOverview, task: 
         </dl>
         <p class="subscription-usage-note">${text(usageNote)}</p>
         <div class="toolbar">${button(generating ? "openai-cancel" : "openai-generate", generating ? `停止生成${taskProgress}` : profile.openaiPolicy.enabled ? "重新生成灾备" : "OpenAI 灾备", task?.running && !taskForProfile ? "disabled" : "")}${button("edit", "编辑信息")}${button("versions", "版本")}${button("delete", "删除")}</div>
-      </div></td></tr>
+      </div>`}</td></tr>
   </tbody>`;
 }
 

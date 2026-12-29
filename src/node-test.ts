@@ -10,6 +10,18 @@ export function sameNodeTestScope(a: NodeTestScope | null, b: NodeTestScope | nu
   const timestamp = (v: string | null) => v === null ? null : Date.parse(v);
   return Boolean(a && b && (a.kind ?? "manual") === (b.kind ?? "manual") && a.profileId === b.profileId && a.revisionId === b.revisionId && a.modeRevision === b.modeRevision && a.runtimePid === b.runtimePid && timestamp(a.runtimeStartedAt) === timestamp(b.runtimeStartedAt) && a.routingMode === b.routingMode);
 }
+// Active jobs keep the 800 ms UI cadence. When idle, allow a slower read so that a
+// job started in another surface is still discovered. A new context always reads now.
+export function testProgressGate() {
+  let previous: NodeTestScope | null = null, lastRead = 0;
+  return (scope: NodeTestScope | null, now: number, immediate: boolean) => {
+    if (!scope) { previous = null; return false; }
+    if (!immediate && sameNodeTestScope(scope, previous) && now - lastRead < 4000) return false;
+    previous = scope;
+    lastRead = now;
+    return true;
+  };
+}
 export function nodeTestSummary(s: NodeTestSnapshot): string {
   const count = (state: NodeTestResult['state']) => s.nodes.filter(n => n.state === state).length;
   const completed = s.nodes.length - count('pending') - count('testing');

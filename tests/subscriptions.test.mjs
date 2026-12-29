@@ -191,7 +191,9 @@ function importControllerFixture(options = {}) {
     $, console, Array, Error, HTMLElement: FixtureElement, viewNavigationRevision: 0,
     subscriptionImporting: false, subscriptionDraftInitialized: true, subscriptionImportRevision: 0, subscriptionDialogRevision: 1,
     renderSubscriptionImportVisibility() {},
-    highlightedSubscriptionId: null, store: { view: options.view ?? "subscriptions" },
+    subscriptionWindow: options.paged ? { reveal: index => calls.push(["reveal", index]) } : null,
+    highlightedSubscriptionId: null, store: { view: options.view ?? "subscriptions",
+      subscriptions: options.paged ? Array.from({length: 53}, (_,i) => ({profile: {id: i === 52 ? "new-fixture" : "row-" + i}})) : [] },
     describeSubscriptionImport, errorMessage: realErrorMessage,
     runSubscriptionTask: (_operation, invoke) => invoke("fixture-task", { path: "follow_core" }),
     api: { createSubscriptionProfile: async (...args) => { calls.push(args); if (options.wait) await options.wait; if (options.failure) throw typeof options.failure === "string" ? new Error(options.failure) : options.failure; return options.result ?? importResult(); } },
@@ -217,6 +219,19 @@ test("actual import controller transmits explicit false/true, resets only on suc
     assert.equal(f.context.subscriptionImporting, false);
     assert.equal(f.element("#managed-subscription-fields").disabled, false);
   }
+});
+test("a successful paged import reveals the exact item, but never steals focus after a user action", async () => {
+  const f = importControllerFixture({paged: true});
+  await f.submit();
+  assert.ok(f.calls.some(c => c[0] === "reveal" && c[1] === 52));
+  assert.ok(f.calls.includes("focus"));
+  let finish;
+  const g = importControllerFixture({paged: true, missingCard: true, refreshWait: new Promise(r=>{finish=r;})});
+  const result = g.submit();
+  await new Promise(resolve => setImmediate(resolve));
+  g.moveFocus(); finish(); await result;
+  assert.ok(!g.calls.includes("focus") && !g.calls.some(c => c[0] === "reveal"));
+  assert.doesNotMatch(g.element("#subscriptions-feedback").textContent, /列表状态未能刷新/);
 });
 test("HTTP 403 keeps the draft, displays the actual error and permits retry", async () => {
   const f = importControllerFixture({ failure: "SUBSCRIPTION_ERROR: HTTP 403" });

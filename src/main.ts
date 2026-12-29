@@ -1,12 +1,13 @@
-import { applyAppLocale, formatLocale, initialLocale, localeOptions, message, observeLocalizedMarkup, setLocalizedDate, setPlainText, setLocalizedText, localizeText, setMessage, sourceText } from "./i18n";
+import { applyAppLocale, prepareAppLocale, formatLocale, initialLocale, localeOptions, message, observeLocalizedMarkup, setLocalizedDate, setPlainText, setLocalizedText, localizeText, setMessage, sourceText } from "./i18n";
 import { appLifecycle, type LifecycleSnapshot } from "./app-lifecycle";
 import { PageReads } from "./read-coordinator";
 import { stableMarkup } from "./stable-dom";
+import { mountSubscriptionWindow } from "./subscription-window";
 import { createDiagnostics, diagnosticRowsMarkup } from "./diagnostics";
 import { createAiHealth, aiHealthMarkup } from "./ai-health";
 import { mountSubscriptionEditor } from "./subscription-editor";
 import { InteractionSession } from "./interaction-session";
-import { mountNodeTest, type NodeTestScope } from "./node-test";
+import { mountNodeTest, testProgressGate, type NodeTestScope } from "./node-test";
 import { observeSubscriptionTask, taskDescription, downloadOptions, type SubscriptionTask, type DownloadOptions } from "./subscription-task";
 import "./styles.css";
 import "./connection-feedback.css";
@@ -566,7 +567,8 @@ languageInput.innerHTML = localeOptions() + '<option value="system"><!--i18n:lan
 window.addEventListener("pagehide", observeLocalizedMarkup(app), { once: true });
 let appLocale = initialLocale;
 
-function selectLocale(locale: AppLocale) {
+async function selectLocale(locale: AppLocale) {
+  await prepareAppLocale(locale.language);
   applyAppLocale(locale);
   appLocale = locale;
   languageInput.value = locale.preference;
@@ -580,7 +582,8 @@ languageInput.addEventListener("change", async () => {
   languageInput.disabled = true;
   languageInput.setAttribute("aria-busy", "true");
   try {
-    selectLocale(await api.setAppLocale(preference));
+    if (preference !== "system") await prepareAppLocale(preference);
+    await selectLocale(await api.setAppLocale(preference));
   } catch {
     languageInput.value = appLocale.preference;
     languageStatus.textContent = message("language-save-error") ?? "未能保存语言，请重试。";
@@ -606,7 +609,8 @@ languageSetupForm.addEventListener("submit", async (event) => {
   languageSetupInput.disabled = true;
   languageSetupError.hidden = true;
   try {
-    selectLocale(await api.setAppLocale(preference));
+    if (preference !== "system") await prepareAppLocale(preference);
+    await selectLocale(await api.setAppLocale(preference));
     showMainInterface();
   } catch {
     setMessage(languageSetupError, "language-save-error", "未能保存语言，请重试。");
@@ -617,8 +621,8 @@ languageSetupForm.addEventListener("submit", async (event) => {
   }
 });
 
-void api.appLocale().then((locale) => {
-  selectLocale(locale);
+void api.appLocale().then(async (locale) => {
+  await selectLocale(locale);
   if (!locale.selectionPending) {
     showMainInterface();
     return;
@@ -632,8 +636,8 @@ void api.appLocale().then((locale) => {
   languageSetupInput.value = locale.language;
   languageSetup.hidden = false;
   languageSetupInput.focus();
-}).catch(() => {
-  selectLocale(initialLocale);
+}).catch(async () => {
+  await selectLocale(initialLocale);
   showMainInterface();
 });
 let confirmationResolver: ((confirmed: boolean) => void) | null = null;
@@ -1141,6 +1145,10 @@ function profileSourceLabel(profile: ProfileRecord): string {
   return profile.source.type === "local_file" ? "本地文件" : "内联配置";
 }
 
+const subscriptionWindow = document.documentElement.dataset.edition === "atlas"
+  ? mountSubscriptionWindow($("#subscription-manager-list")!, renderSubscriptions)
+  : null;
+
 function renderSubscriptions() {
   if (!['subscriptions'].includes(store.view)) return;
   const list = $("#subscription-manager-list");
@@ -1148,21 +1156,16 @@ function renderSubscriptions() {
   const subscriptions = store.subscriptions;
   if ($("#managed-subscription-panel")?.hasAttribute("open")) renderSubscriptionActivationHint();
   const active = subscriptions.find(({ profile }) => profile.id === store.activeProfile?.profile.id);
-  const totalNodes = subscriptions.reduce(
-    (total, subscription) =>
-      total +
-      (subscription.summary
-        ? subscription.summary.nodeCount
-        : 0),
-    0,
-  );
-  const updatedTimes = subscriptions
-    .map((subscription) => subscription.latestFetchedAt)
-    .filter((value): value is string => Boolean(value))
-    .sort();
-  const latest = updatedTimes[updatedTimes.length - 1];
+  let totalNodes = 0, providerCount = 0, maintained = 0;
+  let latest: string | undefined;
+  for (const subscription of subscriptions) {
+    totalNodes += subscription.summary?.nodeCount ?? 0;
+    providerCount += subscription.summary?.proxyProviderCount ?? 0;
+    if (subscription.profile.openaiPolicy.autoMaintain) maintained++;
+    const time = subscription.latestFetchedAt;
+    if (time && (!latest || time > latest)) latest = time;
+  }
   setPlainText($("#subscription-summary-active")!, active?.profile.displayName, "未选择");
-  const providerCount = subscriptions.reduce((total, subscription) => total + (subscription.summary?.proxyProviderCount ?? 0), 0);
   setLocalizedText($("#subscription-summary-nodes")!, `${totalNodes} 节点 · ${providerCount} 提供器`);
   $("#subscription-summary-updated")!.textContent = formatPolicyDate(latest);
   setLocalizedText($("#subscription-summary-safety")!, store.networkSafety
@@ -1172,23 +1175,28 @@ function renderSubscriptions() {
     : store.runtime?.phase === "running"
       ? "等待检查"
       : "内核未运行");
-  setLocalizedText($("#subscription-list-caption")!, `${subscriptions.length} 个订阅 · ${subscriptions.filter((subscription) => subscription.profile.openaiPolicy.autoMaintain).length} 个自动维护`);
+  setLocalizedText($("#subscription-list-caption")!, `${subscriptions.length} 个订阅 · ${maintained} 个自动维护`);
 
-  if (!subscriptions.length) {
+  const visible = subscriptionWindow?.slice(subscriptions, active?.profile.id) ?? subscriptions;
+  if (!visible.length) {
     list.className = "subscription-manager-list empty-state";
-    setLocalizedText(list, "还没有远程订阅，可在顶部添加。");
+    setLocalizedText(list, subscriptions.length ? message("ui-12129b289261ad") : "还没有远程订阅，可在顶部添加。");
     return;
   }
-  list.className = "subscription-manager-list";
+  // An old localized empty-state binding must never replace a newly populated table.
+  if (list.classList.contains("empty-state")) {
+    setPlainText(list, "", "");
+    list.className = "subscription-manager-list";
+  }
   const expanded = new Set(Array.from(list.querySelectorAll<HTMLElement>('.sub-more[aria-expanded="true"]'), b => b.dataset.profileId));
   const focused = document.activeElement instanceof HTMLButtonElement && list.contains(document.activeElement)
     && document.activeElement.dataset.subscriptionAction === "activate" ? document.activeElement : null;
   const now = Date.now();
   const recommendationRanks = subscriptionRecommendationRanks(subscriptions, now);
-  stableMarkup(list, subscriptionTableMarkup(subscriptions.map((subscription) => subscriptionRowMarkup(
+  stableMarkup(list, subscriptionTableMarkup(visible.map((subscription) => subscriptionRowMarkup(
     { ...subscription, active: subscription.profile.id === store.activeProfile?.profile.id },
     store.openAiTask, now, subscriptionRefreshing.has(subscription.profile.id), recommendationRanks.get(subscription.profile.id),
-    expanded.has(subscription.profile.id), subscriptionActivating,
+    expanded.has(subscription.profile.id), subscriptionActivating, Boolean(subscriptionWindow),
   )).join("")));
   // Native disabled is meaningful for the active row, but must not strand keyboard focus on the document.
   if (focused?.isConnected && focused.disabled && (document.activeElement === document.body || document.activeElement === focused))
@@ -2063,11 +2071,15 @@ async function createSubscription(
   try {
     if (!await refreshBase()) throw new Error("订阅列表尚未更新");
     if (request !== subscriptionImportRevision) return;
+    const imported = subscriptionWindow
+      ? store.subscriptions.findIndex(item => item.profile.id === result.profile.id) : -1;
+    const revealAllowed = () => mayFocusCard && !focusMoved && store.view === "subscriptions" &&
+      viewNavigationRevision === requestedViewRevision && subscriptionDialogRevision === settledDialogRevision;
+    if (subscriptionWindow && imported >= 0 && revealAllowed()) subscriptionWindow.reveal(imported);
     const card = Array.from(document.querySelectorAll<HTMLElement>("[data-subscription-id]"))
       .find((item) => item.dataset.subscriptionId === result.profile.id);
-    if (store.view === "subscriptions" && !card) throw new Error("订阅列表尚未更新");
-    if (card && mayFocusCard && !focusMoved && store.view === "subscriptions" &&
-        viewNavigationRevision === requestedViewRevision && subscriptionDialogRevision === settledDialogRevision) {
+    if (store.view === "subscriptions" && !card && (imported < 0 || revealAllowed())) throw new Error("订阅列表尚未更新");
+    if (card && revealAllowed()) {
       card.focus({ preventScroll: true });
       card.scrollIntoView({ block: "nearest" });
     }
@@ -2195,6 +2207,7 @@ async function handleSubscriptionAction(target: HTMLElement) {
     if (row && row.id === target.getAttribute("aria-controls")) {
       row.hidden = !row.hidden;
       target.setAttribute("aria-expanded", String(!row.hidden));
+      if (subscriptionWindow) renderSubscriptions();
     }
     return;
   }
@@ -2939,7 +2952,6 @@ function aiHealthContext(): NodeTestScope | null {
 }
 const aiHealth = createAiHealth({ context: aiHealthContext, start: api.startAiHealthCheck, status: api.nodeTestStatus,
   cancel: api.cancelNodeTest, changed: () => { if (store.view === 'proxies') renderOpenAiPolicy(); }, error: errorMessage });
-window.setInterval(() => { if (!appLifecycle.paused && !document.hidden && store.view === 'proxies') void aiHealth.refresh(); }, 800);
 
 function nodeTestContext(): NodeTestScope | null {
   const profile = store.activeProfile?.profile, runtime = store.runtime, mode = store.manualOutbound;
@@ -2950,7 +2962,21 @@ const nodeTests = mountNodeTest($("#manual-view")!, {
   context: nodeTestContext, start: api.startNodeTest, status: api.nodeTestStatus, cancel: api.cancelNodeTest,
   changed: () => { if (store.view === 'manual') renderProxies(); }, error: errorMessage,
 });
-window.setInterval(() => { if (!appLifecycle.paused && !document.hidden && store.view === 'manual') void nodeTests.refresh(); }, 800);
+// Share one timer across mutually exclusive views. Explicit checks and writes never
+// wait for the background cadence; do not make a status request on a hidden surface.
+const shouldReadProgress = testProgressGate();
+function readVisibleProgress(force = false) {
+  const view = store.view;
+  const visible = !appLifecycle.paused && !document.hidden;
+  const scope = !visible ? null : view === "manual" ? nodeTestContext() : view === "proxies" ? aiHealthContext() : null;
+  const health = scope && view === "proxies" ? aiHealth.view() : null;
+  const active = Boolean(scope && (health ? health.pending || health.running || health.notice : nodeTests.busy()));
+  if (shouldReadProgress(scope, performance.now(), force || active)) {
+    if (view === "manual") void nodeTests.refresh();
+    else void aiHealth.refresh();
+  }
+}
+window.setInterval(readVisibleProgress, 800);
 
 const manualOutbound = mountManualOutbound($("#manual-view")!, {
   read: api.manualOutbound,
@@ -2968,9 +2994,9 @@ function renderManualMode() {
   $("#proxy-mode-notice")!.hidden = ai;
   const importAi = $("#managed-subscription-openai") as HTMLInputElement;
   importAi.disabled = !ai;
-  if (store.manualOutbound) manualOutbound.accept(store.manualOutbound);
+  if (store.manualOutbound && store.view === "manual") manualOutbound.accept(store.manualOutbound);
   const select = $("#manual-profile") as HTMLSelectElement;
-  if (document.activeElement !== select) {
+  if (store.view === "manual" && document.activeElement !== select) {
     select.innerHTML = "<option value=\"\"><!--i18n:ui-7671e6caf98971-->请选择配置</option>" + store.profiles.map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.displayName)}${profile.source.type === 'remote_subscription' ? '' : ' · 本地 YAML'}</option>`).join('');
     select.value = store.activeProfile?.profile.id ?? '';
   }
@@ -3005,16 +3031,27 @@ function navigate(view: ViewName) {
     element.classList.toggle("is-hidden", element.id !== `${view}-view`),
   );
   // Paint the cached view synchronously; fetch never controls navigation.
-  renderOverview(); renderProfiles(); renderSubscriptions(); renderSettings();
-  renderManualMode(); renderProxies(); renderOverviewNodes(); renderRules(); renderConnections();
+  // Only render the newly visible surface. In particular, never rebuild the entire
+  // hidden profile selector when opening unrelated pages, or the table twice.
+  if (view === "overview" || view === "manual" || view === "proxies" || view === "subscriptions") renderManualMode();
+  switch (view) {
+    case "overview": renderOverview(); renderOverviewNodes(); break;
+    case "profiles": renderProfiles(); break;
+    case "subscriptions": renderSubscriptions(); break;
+    case "settings": renderSettings(); break;
+    case "manual":
+    case "proxies": renderProxies(); break;
+    case "rules": renderRules(); break;
+    case "connections": renderConnections(); break;
+  }
   if (view === "proxies") {
     void openAiCosts.refresh();
     void refreshOpenAiTask();
     if (store.runtime?.phase === "running") void refreshProxies();
   }
   if (view === "overview") void refreshProxies(true);
-  if (view === "subscriptions") renderSubscriptions();
-  if (view === "manual") { void manualOutbound.refresh(); void refreshProxies(true); void nodeTests.refresh(); }
+  if (view === "manual") { void manualOutbound.refresh(); void refreshProxies(true); }
+  if (view === "manual" || view === "proxies") readVisibleProgress(true);
   if (view === "settings") void refreshSessionResume(true);
   if (view === "routing") void localRouting.refresh();
   if (view === "rules") {
@@ -3648,6 +3685,7 @@ void listen("app-update-changed", () => { void refreshAppUpdateStatus(); })
   .then(refreshAppUpdateStatus).catch(refreshAppUpdateStatus);
 
 document.addEventListener('visibilitychange', () => {
+  readVisibleProgress(true);
   if (!document.hidden) { renderUpdateNotice(); void refreshAppUpdateStatus(); void refreshBase(); if (store.view === 'connections') void refreshConnections(); }
 });
 

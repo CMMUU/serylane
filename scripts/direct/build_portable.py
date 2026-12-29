@@ -19,7 +19,7 @@ def build(output, stable, preview, features=("--all-features",)):
     dashboard = ROOT / "src-gpui/target/release" / (PREVIEW + (".exe" if OS == "windows" else ""))
     prepare("preview", output / "preview", dashboard, preview)
     digest = hashlib.sha256(dashboard.read_bytes()).hexdigest()
-    env = dict(os.environ, SERYLANE_DASHBOARD_SHA256=digest)
+    env = dict(os.environ, SERYLANE_DASHBOARD_SHA256=digest, SERYLANE_PREVIEW_EDITION="atlas")
     release = ROOT / "src-tauri/target/release"
     if OS == "windows":
         subprocess.run(["npm.cmd", "run", "tauri", "build", "--", "--no-bundle"],

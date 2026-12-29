@@ -55,7 +55,8 @@ export function createAiHealth(options: {
   async function refresh() {
     sync();
     if (!scope || pendingAction || reading) return;
-    const request = serial, context = scope; reading = true;
+    const request = serial, context = scope, before = snapshot, beforeNotice = notice;
+    reading = true;
     try {
       const result = await options.status(); sync();
       if (request === serial && sameNodeTestScope(context, scope) && !pendingAction) {
@@ -65,7 +66,11 @@ export function createAiHealth(options: {
     } catch {
       sync();
       if (request === serial) notice = '健康检查状态暂未读取成功，正在重试；无需重复启动。';
-    } finally { reading = false; options.changed(); }
+    } finally {
+      reading = false;
+      // The selector, test results and disclosure focus need no update on an identical poll.
+      if (before !== snapshot || beforeNotice !== notice || !sameNodeTestScope(context, scope)) options.changed();
+    }
   }
   return { view, run, refresh };
 }

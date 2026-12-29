@@ -69,3 +69,27 @@ test('summary is persistent, escapes node names and keeps unknown different from
  const html=aiHealthMarkup({enabled:true,pending:false,starting:false,cancelling:false,running:false,notice:'',snapshot:snapshot({phase:'completed',finishedAt:'2026-10-26T00:00:02Z',nodes:[{name:'<script>',state:'unavailable',delayMs:null},{name:'one',state:'passed',delayMs:10}]})});
  assert.match(html,/上次检查完成/);assert.match(html,/暂未测得/);assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>| · 0 ms/);assert.match(html,/10 ms/);
 });
+
+test("unchanged status polls do not repaint; a failure and recovery are each visible once", async () => {
+  let changes=0, failed=false, response=null;
+  const f=fixture({changed:()=>changes++,status:async()=>{if(failed)throw Error();return response;}});
+  await f.manager.refresh(); await f.manager.refresh();
+  assert.equal(changes,0);
+  response=snapshot();
+  await f.manager.refresh(); await f.manager.refresh();
+  assert.equal(changes,1);
+  failed=true;
+  await f.manager.refresh(); await f.manager.refresh();
+  assert.equal(changes,2);
+  assert.match(f.manager.view().notice, /重试/);
+  failed=false;
+  await f.manager.refresh();
+  assert.equal(f.manager.view().notice,"");
+  assert.equal(changes,3);
+  response=snapshot({sequence:2,phase:"completed"});
+  await f.manager.refresh(); await f.manager.refresh();
+  assert.equal(changes,4);
+  response=null;
+  await f.manager.refresh(); await f.manager.refresh();
+  assert.equal(changes,5);
+});

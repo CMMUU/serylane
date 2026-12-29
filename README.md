@@ -1,6 +1,6 @@
 # Serylane <img src="assets/brand/app-icon-128.png" width="48" height="48" align="left" hspace="12" alt="">
 
-[GPUI Preview 0.1.3 development branch](scripts/direct/README.md) includes native overlay installers and an isolated subscription library. It does not change the stable download or update channel.
+**Preview branch:** [Serylane Atlas](src-gpui/ATLAS.md) updates the GPUI workspace and the full manager after [GPUI Preview 0.1.3](scripts/direct/README.md). These changes are in source only, not in the published 0.1.3 installers or the stable update channel.
 
 **Open-source Mihomo desktop proxy client for Windows, macOS, and Linux.**
 

@@ -11,6 +11,7 @@ import type { NodeSelectionReceipt } from "../../src/api";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import packageInfo from "../../package.json";
+import languageManifest from "../../locales/manifest.json";
 import type { InvokeArgs } from "@tauri-apps/api/core";
 import type {
   ConnectionFeedback, AppSettings, AppUpdateStatus, UpdateSource, ProfileDetails, ProfileRecord,
@@ -870,6 +871,14 @@ function subscriptionScenario(scenario: string) {
       return p;
     });
     activeProfileId = profiles[1].id;
+    // Explicit, bounded stress data for the real table; never create a live subscription.
+    const count = Math.min(1000, Math.trunc(Number(previewQuery.get("atlasRows"))));
+    for (let i = 5; i < count; i++) {
+      const row = profiles[i % 5];
+      const copy = { ...row, id: "fixture-table-" + i, displayName: row.displayName + " · " + i };
+      profiles.push(copy);
+      subscriptionSamples.set(copy.id, subscriptionSamples.get(row.id)!);
+    }
   }
   if (previewQuery.get("localYaml") === "1") {
     const local = makeProfile("fixture-local", "保留的本地 YAML（合成）", false);
@@ -1146,6 +1155,11 @@ mockIPC(async (command, payload) => {
 async function fixtureInvoke(command: string, payload: InvokeArgs | undefined) {
   if (command === "app_lifecycle_status") return { generation: 0, phase: "open" };
   const args = payloadRecord(payload);
+  if (command === "set_app_locale") {
+    const locale = languageManifest.find(item => item.id === args.preference);
+    if (!locale) throw new Error("Missing test language");
+    return { preference: locale.id, language: locale.id, formatLocale: locale.format };
+  }
   if (command === "app_locale") return {preference: "zh-Hans", language: "zh-Hans", formatLocale: "zh-CN"};
   // This scenario renders the real subscription view (including the shared toolbar).
   // Only implement its snapshot read; no real control or networking call is permitted.

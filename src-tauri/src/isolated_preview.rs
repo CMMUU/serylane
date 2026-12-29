@@ -1,5 +1,5 @@
 //! Dedicated preview store. No Tauri boot, service control, updater or startup hooks.
-pub use crate::gpui_host::live_protocol::{Action, Frame, Row, State, LIMIT};
+pub use crate::gpui_host::live_protocol::{Action, Frame, Row, State, TestTarget, LIMIT};
 use crate::{
     config::inspect_profile,
     error::{AppError, AppResult},
@@ -8,11 +8,20 @@ use crate::{
     storage::AppStorage,
     subscription::{validate_subscription_url, SubscriptionFetcher},
 };
+use sha2::{Digest, Sha256};
+use std::{cell::RefCell, collections::HashMap};
 use uuid::Uuid;
+
+// One worker owns the preview library. Cache counts, never YAML, URLs, credentials or
+// permission decisions. Each refresh fingerprints the bytes actually read, even if a
+// file was replaced in place without updating its revision metadata.
+const NODE_CACHE_LIMIT: usize = 2048;
+type Counts = HashMap<[u8; 32], usize>;
 
 pub struct Library {
     db: AppStorage,
     runtime: tokio::runtime::Runtime,
+    counts: RefCell<Counts>,
     _lock: std::fs::File,
 }
 
@@ -52,12 +61,15 @@ impl Library {
             db,
             runtime,
             _lock: file,
+            counts: RefCell::default(),
         })
     }
 
     fn state(&self) -> AppResult<State> {
         let active = self.db.state()?;
         let mut rows = Vec::new();
+        let mut counts = self.counts.borrow_mut();
+        let mut next = Counts::new();
         for p in self.db.list_profiles_in_display_order()? {
             if !matches!(p.source, ProfileSource::RemoteSubscription { .. }) {
                 continue;
@@ -69,8 +81,22 @@ impl Library {
             let nodes = p
                 .active_revision_id
                 .and_then(|id| self.db.load_revision_source(p.id, id).ok())
-                .and_then(|s| inspect_profile(&s).ok())
-                .map(|s| s.node_count);
+                .and_then(|source| {
+                    let key: [u8; 32] = Sha256::digest(source.as_bytes()).into();
+                    let n = next
+                        .get(&key)
+                        .or_else(|| counts.get(&key))
+                        .copied()
+                        .or_else(|| {
+                            inspect_profile(&source)
+                                .ok()
+                                .map(|summary| summary.node_count)
+                        })?;
+                    if next.len() < NODE_CACHE_LIMIT {
+                        next.insert(key, n);
+                    }
+                    Some(n)
+                });
             let remaining = revision
                 .as_ref()
                 .and_then(|v| v.subscription.as_ref())
@@ -97,11 +123,14 @@ impl Library {
                 ai: false,
             });
         }
+        // Retire changed, missing and unparseable sources at the snapshot boundary.
+        *counts = next;
         Ok(State {
             rows,
             active: active.active_profile_id,
             revision: active.active_revision_id,
             mode: Uuid::nil(),
+            test_target: TestTarget::Unavailable,
         })
     }
 
@@ -200,14 +229,20 @@ impl Library {
     }
 
     pub fn apply(&self, previous: &State, op: Action, import: Option<String>) -> Option<Frame> {
-        let latest = self.state().ok()?;
-        let notice = if latest != *previous {
-            "列表已变化，请重试"
-        } else {
-            self.operate(&latest, op, import)
-                .unwrap_or("操作未完成，请检查订阅地址、网络与文件权限")
-        };
         let mut frame = self.read()?;
+        if frame.state != *previous {
+            frame.notice = "列表已变化，请重试".into();
+            return Some(frame);
+        }
+        // Clipboard imports use Read + a private payload. They ARE writes: always
+        // reload after a mutation, including a failure with a partial result.
+        let writes = !matches!(op, Action::Read) || import.is_some();
+        let notice = self
+            .operate(&frame.state, op, import)
+            .unwrap_or("操作未完成，请检查订阅地址、网络与文件权限");
+        if writes {
+            frame = self.read()?;
+        }
         frame.notice = notice.into();
         Some(frame)
     }
@@ -299,5 +334,113 @@ mod tests {
         assert_eq!(reopened.active, Some(last));
         assert_eq!(reopened.rows[0].id, last);
         assert!(!base.path().join("com.cmmuu.mihomodesktop").exists());
+    }
+
+    #[test]
+    fn count_cache_observes_replaced_files_and_stale_writes() {
+        let base = tempfile::tempdir().unwrap();
+        let db = Library::open(base.path()).unwrap();
+        let id = db
+            .db
+            .create_profile(
+                "sample".into(),
+                ProfileSource::RemoteSubscription {
+                    url: "https://example.invalid".into(),
+                    user_agent: String::new(),
+                },
+            )
+            .unwrap()
+            .id;
+        let yaml = "proxies: []\nrules: []\n";
+        let rev = db
+            .db
+            .save_revision(id, yaml, yaml, None, Default::default(), Default::default())
+            .unwrap();
+        db.db.update_profile_revision(id, rev.id).unwrap();
+        let path = base
+            .path()
+            .join("com.cmmuu.serylane.gpui.preview/profiles")
+            .join(id.to_string())
+            .join("revisions")
+            .join(rev.id.to_string())
+            .join("source.yaml");
+
+        let first = db.state().unwrap();
+        assert_eq!(first.rows[0].nodes, Some(0));
+        assert_eq!(db.counts.borrow().len(), 1);
+        assert_eq!(db.apply(&first, Action::Read, None).unwrap().state, first);
+        std::fs::write(&path, "proxies:\n  - {name: sample, type: socks5, server: 127.0.0.1, port: 65530}\nrules: []\n").unwrap();
+        let stale = db.apply(&first, Action::Activate(id), None).unwrap();
+        assert_eq!(stale.notice, "列表已变化，请重试");
+        assert_eq!(stale.state.active, None);
+        assert_eq!(stale.state.rows[0].nodes, Some(1));
+        assert_eq!(db.counts.borrow().len(), 1);
+        std::fs::write(&path, "proxies: [").unwrap();
+        assert_eq!(db.state().unwrap().rows[0].nodes, None);
+        assert!(db.counts.borrow().is_empty());
+        std::fs::write(&path, yaml).unwrap();
+        assert_eq!(db.state().unwrap(), first);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(db.state().unwrap().rows[0].nodes, None);
+        assert!(db.counts.borrow().is_empty());
+    }
+
+    // Opt-in deterministic load fixture: no host, real subscription, network or system proxy.
+    #[test]
+    #[ignore = "isolated preview disk benchmark; run explicitly in an optimized test build"]
+    fn measure_preview_library_reads() {
+        let base = tempfile::tempdir().unwrap();
+        let db = Library::open(base.path()).unwrap();
+        for i in 0..100 {
+            let profile = db
+                .db
+                .create_profile(
+                    format!("Atlas {i:03}"),
+                    ProfileSource::RemoteSubscription {
+                        url: format!("https://example.invalid/{i}"),
+                        user_agent: String::new(),
+                    },
+                )
+                .unwrap();
+            let nodes = (0..64)
+                .map(|j| {
+                    format!(
+                "  - {{name: node-{i}-{j}, type: socks5, server: 127.0.0.1, port: 65530}}\n"
+            )
+                })
+                .collect::<String>();
+            let yaml = format!("proxies:\n{nodes}rules: []\n");
+            let rev = db
+                .db
+                .save_revision(
+                    profile.id,
+                    &yaml,
+                    &yaml,
+                    None,
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap();
+            db.db.update_profile_revision(profile.id, rev.id).unwrap();
+        }
+        drop(db);
+        let db = Library::open(base.path()).unwrap();
+        let start = std::time::Instant::now();
+        let state = db.read().unwrap().state;
+        let first = start.elapsed().as_secs_f64() * 1000.;
+        assert_eq!(state.rows.len(), 100);
+        assert!(state.rows.iter().all(|row| row.nodes == Some(64)));
+        let mut time = vec![];
+        for _ in 0..20 {
+            let start = std::time::Instant::now();
+            let after = db.apply(&state, Action::Read, None).unwrap();
+            time.push(start.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(after.state, state);
+        }
+        time.sort_by(f64::total_cmp);
+        println!(
+            "library_ms rows=100 nodes_each=64 first={first:.2} p50={:.2} p95={:.2} max={:.2}",
+            time[9], time[18], time[19]
+        );
     }
 }

@@ -10,6 +10,7 @@ license = "GPL-3.0-only"
 default = []
 live-preview = ["dep:serylane", "dep:dirs"]
 qa-smoke = []
+qa-atlas = ["gpui_platform/test-support"]
 fixture-display = ["dep:serylane-config-preview", "dep:serde_yaml"]
 fixture-backup = ["dep:serylane-backup-preview-display"]
 subscription-status-fixture = ["dep:serylane-subscription-display-fixture"]
@@ -18,6 +19,9 @@ fixture-app-update = ["dep:serylane-app-update-display-fixture"]
 fixture-core-metadata = ["dep:serylane-core-metadata-preflight"]
 
 [dependencies]
+async-channel = "=2.5.0"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+unicode-segmentation = "=1.14.0"
 serylane = { path = "../src-tauri", optional = true, features = ["isolated-preview"] }
 dirs = { version = "6", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -37,3 +41,6 @@ serylane-profile-order = { path = "../crates/profile-order" }
 tempfile = "3"
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "=3.0.12"

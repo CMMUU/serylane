@@ -36,19 +36,30 @@ def client_window(pid):
 
 
 def dashboard_visible(image):
-    # Check distinct regions of the fixed-size QA dashboard, including its
-    # management button and mountain panel. A nonblank desktop is insufficient.
+    # The compact and full-width Atlas shells share these five regions.
+    # Require ONE complete system palette, not a mix of unrelated colours.
     width, height = image.size
 
-    def coverage(box, color):
+    def coverage(box, matches):
         region = image.crop(tuple(round(v * scale) for v, scale in zip(box, (width, height) * 2)))
         pixels = region.width * region.height
-        return sum(n for n, rgb in region.getcolors(pixels)
-                   if all(abs(a - b) <= 3 for a, b in zip(color, rgb))) / pixels
+        return sum(n for n, rgb in region.getcolors(pixels) if matches(rgb)) / pixels
 
-    return (coverage((0.6, 0, 1, 0.11), (32, 87, 213)) > 0.18
-            and coverage((0, 0.11, 1, 0.35), (248, 247, 255)) > 0.40
-            and coverage((0, 0.8, 1, 1), (232, 237, 250)) > 0.60)
+    def near(color):
+        return lambda rgb: all(abs(a - b) <= 3 for a, b in zip(color, rgb))
+
+    palettes = (
+        # Complete management, rail, sky, canvas (Day and Dusk, respectively)
+        ((34, 92, 228), (246, 248, 252), (234, 243, 255), (255, 255, 255)),
+        ((40, 98, 216), (20, 27, 41), (25, 40, 67), (16, 21, 33)),
+    )
+    return (width >= 800 and height >= 600
+            and any(coverage((.865, .014, .968, .092), near(control)) > .23
+                    and coverage((.004, .34, .066, .79), near(rail)) > .65
+                    and coverage((.31, .155, .39, .306), near(sky)) > .45
+                    and coverage((.42, .90, .96, .985), near(canvas)) > .65
+                    for control, rail, sky, canvas in palettes)
+            and coverage((.70, .167, .935, .338), lambda rgb: rgb[2] - rgb[0] > 38) > .35)
 
 
 def unobscured(hwnd, bounds):

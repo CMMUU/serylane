@@ -26,7 +26,11 @@ def package():
             app = root / (NAME + ".app")
             executable = app / "Contents/MacOS" / BINARY
             executable.parent.mkdir(parents=True)
-            info = dict(CFBundleName=NAME, CFBundleDisplayName=NAME,
+            resources = app / "Contents/Resources"
+            resources.mkdir()
+            shutil.copy2(Path("assets/atlas/atlas.icns"), resources)
+            info = dict(CFBundleName="Serylane Atlas", CFBundleDisplayName="Serylane Atlas",
+                        CFBundleIconFile="atlas.icns",
                         CFBundleIdentifier=IDENTIFIER, CFBundleExecutable=BINARY,
                         CFBundlePackageType="APPL", CFBundleShortVersionString="0.1.3",
                         CFBundleVersion="4", NSHighResolutionCapable=True)

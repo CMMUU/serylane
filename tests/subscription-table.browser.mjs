@@ -97,7 +97,7 @@ try {
   const langs=JSON.parse(await readFile(new URL("../locales/manifest.json",import.meta.url)));
   for(const lang of langs){
     const labels=await page.evaluate(async({id,format})=>{
-      const i=await import("/src/i18n.ts"); i.applyAppLocale({language:id,formatLocale:format,preference:id});
+      const i=await import("/src/i18n.ts"); await i.prepareAppLocale(id); i.applyAppLocale({language:id,formatLocale:format,preference:id});
       return [i.message("ui-sub-table-usage"),i.message("ui-sub-table-actions")];
     },lang);
     await page.locator("#subscriptions-refresh-list").click();

@@ -4,44 +4,346 @@ use serylane_lib::isolated_preview as live_protocol;
 #[cfg(not(feature = "live-preview"))]
 #[path = "live_protocol.rs"]
 mod live_protocol;
+mod model;
+mod panels;
+#[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+mod qa;
+mod quick;
+mod workspace;
+
+use crate::atlas::{self, Appearance, Glyph, Ink, bold, col, dot, group, icon, row, text};
 use gpui::{prelude::*, *};
-use live_protocol::{Action, Frame, LIMIT};
+use live_protocol::{Action, Frame, LIMIT, Row, TestTarget};
+use model::*;
 use serylane_profile_order::Uuid;
+use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
-#[derive(Clone)]
-struct Drag(Uuid, String);
-impl Render for Drag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .rounded_md()
-            .bg(rgb(0x2057d5))
-            .text_color(rgb(0xffffff))
-            .px_3()
-            .py_2()
-            .child(self.1.clone())
-    }
+type Local = std::sync::mpsc::SyncSender<(Action, Option<String>)>;
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum LibraryPhase {
+    Opening,
+    Ready,
+    Unavailable,
 }
 
-type Local = std::sync::mpsc::SyncSender<(Action, Option<String>)>;
 struct Dashboard {
+    phase: LibraryPhase,
     local: Option<Local>,
     frame: Frame,
     busy: bool,
-    start: Instant,
-    last: Instant,
-    inbox: std::sync::mpsc::Receiver<Frame>,
+    pending: Option<Work>,
+    poll: Option<Task<()>>,
+    after_poll: Option<Action>,
+    dismiss: Option<Task<()>>,
+    catalog: Catalog,
+    library_scroll: UniformListScrollHandle,
+    nodes_scroll: UniformListScrollHandle,
+    page: Page,
+    sheet: Option<Sheet>,
+    theme: Appearance,
+    dense: bool,
+    still: bool,
+    order: Order,
+    filter: Filter,
+    // Focus and view state are deliberately separate from the selected profile.
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+    body_scroll: ScrollHandle,
+    search: quick::Query,
+    entries: VecDeque<Entry>,
+    banner: Option<Entry>,
+    _appearance: Subscription,
 }
+
 impl Dashboard {
-    fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+    fn new(
+        frame: Frame,
+        local: Option<Local>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut view = Self {
+            phase: LibraryPhase::Ready,
+            catalog: Catalog::from_rows(&frame.state.rows, Filter::All, Order::Manual),
+            library_scroll: UniformListScrollHandle::new(),
+            nodes_scroll: UniformListScrollHandle::new(),
+            local,
+            frame,
+            busy: false,
+            pending: None,
+            poll: None,
+            after_poll: None,
+            dismiss: None,
+            page: Page::Home,
+            sheet: None,
+            theme: Appearance::System,
+            dense: false,
+            still: false,
+            order: Order::Manual,
+            filter: Filter::All,
+            focus,
+            restore: None,
+            body_scroll: ScrollHandle::new(),
+            search: Default::default(),
+            entries: VecDeque::new(),
+            banner: None,
+            _appearance: cx.observe_window_appearance(window, |view, _, cx| {
+                if view.theme == Appearance::System {
+                    cx.notify()
+                }
+            }),
+        };
+        if !view.frame.notice.is_empty() {
+            view.notify(
+                "读取订阅库".into(),
+                view.frame.notice.clone(),
+                is_error(&view.frame.notice),
+            );
+        }
+        view.expire_success(cx);
+        view.schedule_test_read(cx);
+        view
+    }
+
+    fn opening(local: Option<Local>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let blank = Frame {
+            state: live_protocol::State {
+                rows: Vec::new(),
+                active: None,
+                revision: None,
+                mode: Uuid::nil(),
+                test_target: TestTarget::Unavailable,
+            },
+            test: None,
+            testing: false,
+            notice: String::new(),
+        };
+        let mut view = Self::new(blank, local, window, cx);
+        view.phase = LibraryPhase::Opening;
+        view
+    }
+
+    fn listen(
+        &self,
+        window: &mut Window,
+        inbox: async_channel::Receiver<Option<Frame>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok(frame) = inbox.recv().await {
+                if cx
+                    .update(|window, cx| {
+                        view.update(cx, |v, cx| {
+                            if let Some(frame) = frame {
+                                v.phase = LibraryPhase::Ready;
+                                v.receive(frame, window, cx)
+                            } else {
+                                // A failed readback is not an empty library or a successful write.
+                                // Hide stale controls and never replay the previous user command.
+                                v.phase = LibraryPhase::Unavailable;
+                                v.pending = None;
+                                v.busy = false;
+                                v.after_poll = None;
+                                v.banner = None;
+                                v.dismiss = None;
+                                v.poll = None;
+                                v.sheet = None;
+                                v.restore = None;
+                                v.search = Default::default();
+                                v.focus.focus(window, cx);
+                                cx.notify();
+                            }
+                        })
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    // One read at a time, and only while a real test is running. No idle redraw timer.
+    fn schedule_test_read(&mut self, cx: &mut Context<Self>) {
+        self.poll = None;
+        if !self.frame.testing {
+            return;
+        }
+        self.poll = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let _ = view.update(cx, |this, cx| {
+                if !this.busy && this.frame.testing {
+                    this.start(Action::Read, Work::Poll, None, cx)
+                }
+            });
+        }));
+    }
+
+    fn notify(&mut self, title: String, message: String, error: bool) {
+        let item = Entry {
+            when: Instant::now(),
+            title,
+            message,
+            error,
+        };
+        self.entries.push_front(item.clone());
+        self.entries.truncate(50);
+        self.banner = Some(item);
+    }
+
+    // Never dismiss errors or a later notification on an earlier timer. No recurring ticker.
+    fn expire_success(&mut self, cx: &mut Context<Self>) {
+        self.dismiss = None;
+        let Some(entry) = self.banner.as_ref().filter(|e| !e.error) else {
+            return;
+        };
+        let stamp = entry.when;
+        self.dismiss = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = view.update(cx, |v, cx| {
+                if v.banner
+                    .as_ref()
+                    .is_some_and(|b| !b.error && b.when == stamp)
+                {
+                    v.banner = None;
+                    cx.notify()
+                }
+            });
+        }));
+    }
+
+    fn presented_work(&self) -> Option<Work> {
+        self.after_poll
+            .map(Work::from)
+            .or_else(|| self.pending.filter(|w| *w != Work::Poll))
+    }
+
+    fn receive(&mut self, frame: Frame, window: &mut Window, cx: &mut Context<Self>) {
+        let work = self.pending.take();
+        self.busy = false;
+        let done = self.frame.testing && !frame.testing;
+        let prior = (
+            self.frame.state.active,
+            self.frame.state.revision,
+            self.frame.state.mode,
+        );
+        let queued = self.after_poll.take();
+        let same_state = self.frame.state == frame.state;
+        let only_poll = work == Some(Work::Poll)
+            && same_state
+            && self.frame.test == frame.test
+            && self.frame.testing == frame.testing;
+        if only_poll && queued.is_none() {
+            self.schedule_test_read(cx);
+            return;
+        }
+        let target = work
+            .and_then(Work::target)
+            .and_then(|id| find(&self.frame.state, id))
+            .map(|r| r.name.clone());
+        if !same_state && frame.state.rows != self.frame.state.rows {
+            self.catalog = Catalog::from_rows(&frame.state.rows, self.filter, self.order);
+        }
+        self.frame = frame;
+        if let Some(work) = work.filter(|w| *w != Work::Poll) {
+            let label = work.label();
+            let title = target
+                .map(|t| format!("{label} · {t}"))
+                .unwrap_or_else(|| label.to_owned());
+            let notice = self.frame.notice.clone();
+            let mismatch = matches!(work,Work::Activate(id) if self.frame.state.active!=Some(id));
+            if mismatch && !is_error(&notice) {
+                self.notify(title, "当前订阅未改变，请重新读取后再试".into(), true);
+            } else if !notice.is_empty() {
+                let error = is_error(&notice);
+                self.notify(title, notice, error);
+            }
+        }
+        if done
+            && prior
+                == (
+                    self.frame.state.active,
+                    self.frame.state.revision,
+                    self.frame.state.mode,
+                )
+        {
+            if let Some(status) = self.frame.test.clone() {
+                let error = is_error(&status);
+                self.notify("检测结果".into(), status, error);
+            }
+        }
+        if let Some(Sheet::Detail(id)) = self.sheet
+            && find(&self.frame.state, id).is_none()
+        {
+            self.close(window, cx)
+        }
+        if let Some(action) = queued {
+            // A poll is read-only. Revalidate the exact state the user acted on, never
+            // replay an old write against a replacement profile or revision.
+            if (same_state || matches!(action, Action::Read))
+                && can_send(&self.frame, self.local.is_some(), action)
+            {
+                self.send(action, cx);
+                return;
+            }
+            self.notify(
+                Work::from(action).label().into(),
+                "订阅已变化，未执行刚才的操作。请核对后重试。".into(),
+                true,
+            );
+        }
+        if work != Some(Work::Poll) || done || queued.is_some() {
+            self.expire_success(cx)
+        }
+        self.schedule_test_read(cx);
+        cx.notify();
+    }
+
+    fn start(
+        &mut self,
+        action: Action,
+        work: Work,
+        import: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.phase != LibraryPhase::Ready {
+            if self.phase != LibraryPhase::Unavailable || work != Work::Read || self.local.is_none()
+            {
+                return;
+            }
+            self.phase = LibraryPhase::Opening;
+        }
+        if !can_send(&self.frame, self.local.is_some(), action) {
+            return;
+        }
         if self.busy {
+            // Allow one click during a background read, but never enqueue credentials or
+            // repeat a write. Duplicate gestures while a user request runs are ignored.
+            if self.pending == Some(Work::Poll)
+                && work != Work::Poll
+                && work != Work::Paste
+                && self.after_poll.is_none()
+            {
+                self.after_poll = Some(action);
+                self.banner = None;
+                cx.notify()
+            }
             return;
         }
         self.busy = true;
-        self.last = Instant::now();
+        self.pending = Some(work);
+        if work != Work::Poll {
+            self.banner = None;
+            self.dismiss = None;
+        }
         if let Some(local) = &self.local {
-            if local.try_send((action, None)).is_err() {
+            if local.try_send((action, import)).is_err() {
                 cx.quit()
             }
         } else if writeln!(
@@ -53,276 +355,288 @@ impl Dashboard {
         {
             cx.quit()
         }
-        cx.notify();
+        if work != Work::Poll {
+            cx.notify()
+        }
     }
-    fn button(
-        &self,
-        id: &'static str,
-        index: usize,
-        label: &'static str,
-        action: Action,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id((id, index))
-            .rounded_md()
-            .px_3()
-            .py_2()
-            .text_sm()
-            .bg(rgb(0xe8edfa))
-            .text_color(rgb(0x2057d5))
-            .child(label)
-            .when(!self.busy, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xd8e3ff)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.send(action, cx)))
-            })
+
+    fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.start(action, action.into(), None, cx)
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = None;
+        self.search = Default::default();
+        self.restore
+            .take()
+            .unwrap_or_else(|| self.focus.clone())
+            .focus(window, cx);
+        cx.notify()
+    }
+    fn show(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_none() {
+            self.restore = window.focused(cx);
+        }
+        if let Sheet::Detail(id) = sheet
+            && find(&self.frame.state, id).is_none()
+        {
+            return;
+        }
+        self.sheet = Some(sheet);
+        self.search = Default::default();
+        self.focus.focus(window, cx);
+        cx.notify()
+    }
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = None;
+        self.restore = None;
+        self.search = Default::default();
+        self.body_scroll.set_offset(Default::default());
+        self.page = page;
+        self.focus.focus(window, cx);
+        cx.notify()
+    }
+    fn act(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            Intent::Go(p) => self.go(p, window, cx),
+            Intent::Show(s) => self.show(s, window, cx),
+            Intent::Close => self.close(window, cx),
+            Intent::Run(op) => self.send(op, cx),
+            Intent::Shift(id, delta) => {
+                if let Some(action) = neighbor(&self.frame.state, id, delta) {
+                    self.send(action, cx)
+                }
+            }
+            Intent::Paste
+                if self.local.is_some() && self.sheet == Some(Sheet::Import) && !self.busy =>
+            {
+                // Only this explicit confirmation may read the clipboard. Never echo the URI.
+                let value = cx.read_from_clipboard().and_then(|item| item.text());
+                if let Some(url) = value.as_deref().and_then(clean_clipboard) {
+                    self.close(window, cx);
+                    self.start(Action::Read, Work::Paste, Some(url.to_owned()), cx)
+                } else {
+                    self.notify(
+                        "导入订阅".into(),
+                        "请先复制一条完整的 HTTPS 订阅链接。".into(),
+                        true,
+                    );
+                }
+            }
+            Intent::Manage if self.local.is_none() && self.presented_work().is_none() => cx.quit(),
+            Intent::Paste | Intent::Manage => return,
+            Intent::Theme(theme) => self.theme = theme,
+            Intent::Density(dense) => self.dense = dense,
+            Intent::Motion(still) => self.still = still,
+            Intent::Clear => {
+                self.entries.clear();
+                self.banner = None;
+            }
+            Intent::Dismiss => self.banner = None,
+            Intent::Filter(filter) => {
+                self.filter = filter;
+                self.refilter()
+            }
+            Intent::Sort(order) => {
+                self.order = order;
+                self.refilter();
+                self.close(window, cx);
+            }
+        }
+        cx.notify()
+    }
+
+    fn refilter(&mut self) {
+        self.body_scroll.set_offset(Default::default());
+        self.library_scroll
+            .scroll_to_item_strict(0, ScrollStrategy::Top);
+        self.catalog
+            .project(&self.frame.state.rows, self.filter, self.order)
+    }
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        let cmd = m.platform || m.control;
+        if self.phase != LibraryPhase::Ready {
+            if cmd && k == "r" {
+                self.send(Action::Read, cx);
+            } else if k == "tab" {
+                window.focus_next(cx)
+            }
+            return;
+        }
+        if self.sheet == Some(Sheet::Quick) && self.search.marked.is_some() {
+            return;
+        }
+        if k == "escape" {
+            if self.sheet.is_some() {
+                self.close(window, cx)
+            } else {
+                self.banner = None;
+                cx.notify()
+            }
+        } else if self.sheet == Some(Sheet::Quick) {
+            if !self.quick_key(event, window, cx) {
+                return;
+            }
+        } else if k == "tab" && !cmd && !m.alt {
+            if m.shift {
+                window.focus_prev(cx)
+            } else {
+                window.focus_next(cx)
+            }
+        } else if let Some(Sheet::Detail(id)) = self.sheet {
+            if m.shift && !cmd && !m.alt && matches!(k, "up" | "down") {
+                self.act(
+                    Intent::Shift(id, if k == "up" { -1 } else { 1 }),
+                    window,
+                    cx,
+                )
+            } else {
+                return;
+            }
+        } else if self.sheet.is_some() || m.alt || m.shift || event.is_held {
+            return;
+        } else if !cmd
+            && matches!(k, "home" | "end")
+            && matches!(self.page, Page::Library | Page::Nodes)
+        {
+            // The currently focused cell can disappear when the virtual range changes.
+            self.focus.focus(window, cx);
+            let scroll = if self.page == Page::Library {
+                &self.library_scroll
+            } else {
+                &self.nodes_scroll
+            };
+            if k == "home" {
+                scroll.scroll_to_item_strict(0, ScrollStrategy::Top)
+            } else {
+                scroll.scroll_to_bottom()
+            }
+            cx.notify()
+        } else if cmd && matches!(k, "k" | "f") {
+            self.show(Sheet::Quick, window, cx)
+        } else if cmd && k == "r" {
+            self.send(Action::Read, cx)
+        } else if cmd && k == "," {
+            self.go(Page::Settings, window, cx)
+        } else if cmd && k == "i" && self.local.is_some() {
+            self.show(Sheet::Import, window, cx)
+        } else if cmd
+            && let Ok(i) = k.parse::<usize>()
+            && (1..=5).contains(&i)
+        {
+            self.go(Page::ALL[i - 1], window, cx)
+        } else if !cmd && k == "t" {
+            self.act(Intent::Theme(self.theme.next()), window, cx)
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
     }
 }
+
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = crate::theme::Theme::Light.colors();
-        let state = &self.frame.state;
-        let isolated = self.local.is_some();
-        let active = state.rows.iter().find(|r| Some(r.id) == state.active);
-        let name = active
-            .map(|r| r.name.clone())
-            .unwrap_or_else(|| "未选用远程订阅".into());
-        let remaining = active
-            .and_then(|r| r.remaining)
-            .map(|v| format!("{:.2} GiB", v as f64 / 1073741824.))
-            .unwrap_or_else(|| "未提供".into());
-        let ai = active
-            .map(|r| if r.ai { "已启用" } else { "未启用" })
-            .unwrap_or("请查看完整管理");
-        let animated = !cx.reduce_motion() && window.is_visible() && window.is_window_active();
-        let phase = if animated {
-            self.start.elapsed().as_secs_f32()
-        } else {
-            0.
-        };
-        let hero = div()
-            .h(px(171.))
-            .flex_shrink_0()
-            .relative()
-            .overflow_hidden()
-            .rounded_xl()
-            .bg(rgb(0xf8f7ff))
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(crate::subscription_landscape::mountains(
-                phase,
-                false,
-                Default::default(),
-                true,
-            ))
-            .child(div().text_sm().text_color(rgb(p.success)).child("当前使用"))
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(FontWeight::BOLD)
-                    .truncate()
-                    .child(name),
-            )
-            .child(div().text_sm().text_color(rgb(p.muted)).child("剩余流量"))
-            .child(div().text_xl().child(remaining));
-        let mut list = div().id("live-rows").flex_1().min_h_0().overflow_y_scroll();
-        for (index, row) in state.rows.iter().enumerate() {
-            let id = row.id;
-            let nodes = row
-                .nodes
-                .map(|v| format!("{v} 个节点"))
-                .unwrap_or_else(|| "节点数未知".into());
-            let fetched = row.fetched.as_deref().unwrap_or("尚未获取");
-            let mut item = div()
-                .id(("row", index))
-                .flex()
+        let p = self.theme.resolve(window.appearance());
+        if self.phase != LibraryPhase::Ready {
+            let waiting = self.phase == LibraryPhase::Opening;
+            return col()
+                .id("loading")
+                .size_full()
+                .justify_center()
                 .items_center()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::on_key))
+                .bg(rgb(p.canvas))
                 .gap_3()
-                .mb_2()
-                .p_3()
-                .rounded_lg()
-                .bg(rgb(p.soft))
+                .child(atlas::logo(56.))
+                .child(bold(atlas::PRODUCT, 22., p.strong))
                 .child(
-                    div()
-                        .id(("handle", index))
-                        .px_2()
-                        .py_3()
-                        .text_color(rgb(p.muted))
-                        .child("⠿")
-                        .when(!self.busy, |el| {
-                            el.cursor_pointer()
-                                .on_drag(Drag(id, row.name.clone()), |drag, _, _, cx| {
-                                    cx.new(|_| drag.clone())
-                                })
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().truncate().child(row.name.clone()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.muted))
-                                .child(format!("{nodes}   ·   更新 {fetched}")),
-                        ),
-                )
-                .on_drop(cx.listener(move |this, drag: &Drag, _, cx| {
-                    if drag.0 != id {
-                        this.send(
-                            Action::Move {
-                                id: drag.0,
-                                anchor: id,
+                    row()
+                        .id("load-status")
+                        .role(Role::Status)
+                        .gap_2()
+                        .when(waiting, |el| el.child(self.spinner(p.blue, 16., cx)))
+                        .child(text(
+                            if waiting {
+                                "正在读取独立预览库…"
+                            } else {
+                                "预览库读取失败。请重新读取，核对上次操作的结果。"
                             },
+                            14.,
+                            if waiting { p.quiet } else { p.danger },
+                        )),
+                )
+                .when(!waiting, |el| {
+                    el.child(
+                        self.button(
+                            "retry",
+                            workspace::Btn::new("重新读取")
+                                .accent()
+                                .icon(Glyph::Refresh),
+                            Intent::Run(Action::Read),
+                            p,
                             cx,
-                        )
-                    }
-                }));
-            if state.active == Some(id) {
-                item = item.child(div().text_sm().text_color(rgb(p.success)).child("使用中"));
-            } else if row.revision.is_some() {
-                item = item.child(self.button("activate", index, "选用", Action::Activate(id), cx));
-            }
-            list = list.child(item.child(self.button(
-                "refresh",
-                index,
-                "刷新",
-                Action::Refresh(id),
-                cx,
-            )));
+                        ),
+                    )
+                });
         }
-        if state.rows.is_empty() {
-            list = list.child(div().p_4().child(if isolated {
-                "请复制 HTTPS 订阅地址，再点击右上角导入。只保存在独立预览库。"
-            } else {
-                "暂无远程订阅，请在完整管理中添加。"
-            }));
+        let layout = workspace::Layout::at(window.viewport_size());
+        let mut body = col()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .child(self.topbar(layout, p, cx))
+            .child(
+                col()
+                    .id("atlas-body")
+                    .flex_1()
+                    .min_h_0()
+                    .track_scroll(&self.body_scroll)
+                    .overflow_y_scroll()
+                    .child(
+                        col()
+                            .w_full()
+                            .max_w(px(1312.))
+                            .mx_auto()
+                            .flex_shrink_0()
+                            .px(px(layout.gutter))
+                            .pt(px(6.))
+                            .pb(px(28.))
+                            .gap(px(18.))
+                            .child(match self.page {
+                                Page::Home => self.home(layout, p, cx),
+                                Page::Library => self.library(layout, p, cx),
+                                Page::Nodes => self.nodes_page(layout, p, cx),
+                                Page::Activity => self.activity(layout, p, cx),
+                                Page::Settings => self.preferences(layout, p, cx),
+                            }),
+                    ),
+            );
+        if self.sheet.is_none() {
+            if let Some(status) = self.feedback(p, cx) {
+                body = body.child(status);
+            }
         }
         div()
+            .id("atlas-shell")
             .size_full()
+            .relative()
             .flex()
-            .flex_col()
-            .p_5()
-            .gap_3()
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.text))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
-                            .child(if isolated {
-                                "Serylane   /   独立订阅库"
-                            } else {
-                                "Serylane   /   订阅"
-                            }),
-                    )
-                    .when(isolated, |el| {
-                        el.child(
-                            div()
-                                .id("paste")
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(rgb(p.accent))
-                                .text_color(rgb(0xffffff))
-                                .child("从剪贴板导入 HTTPS 订阅")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.busy {
-                                        return;
-                                    }
-                                    if let Some(text) =
-                                        cx.read_from_clipboard().and_then(|item| item.text())
-                                    {
-                                        if let Some(local) = &this.local {
-                                            this.busy =
-                                                local.try_send((Action::Read, Some(text))).is_ok();
-                                        }
-                                    } else {
-                                        this.frame.notice = "剪贴板没有文本".into()
-                                    }
-                                    cx.notify()
-                                })),
-                        )
-                    })
-                    .when(!isolated, |el| {
-                        el.child(
-                            div()
-                                .id("manage")
-                                .cursor_pointer()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(rgb(p.accent))
-                                .text_color(rgb(0xffffff))
-                                .child("完整管理 · 节点、AI 代理与设置  →")
-                                .on_click(|_, _, cx| cx.quit()),
-                        )
-                    }),
-            )
-            .child(hero)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .bg(rgb(p.panel))
-                    .rounded_lg()
-                    .p_2()
-                    .child(div().flex_1().text_sm().child(if isolated {
-                        "仅管理独立订阅 · 节点测速与 AI 代理请在正式宿主中使用".into()
-                    } else {
-                        format!("AI 代理策略 · {ai}")
-                    }))
-                    .when(
-                        !isolated && state.revision.is_some() && !self.frame.testing,
-                        |el| {
-                            el.child(self.button(
-                                "delay",
-                                0,
-                                "节点测速",
-                                Action::Test { ai: false },
-                                cx,
-                            ))
-                            .child(self.button(
-                                "health",
-                                0,
-                                "AI 健康检查",
-                                Action::Test { ai: true },
-                                cx,
-                            ))
-                        },
-                    )
-                    .child(self.button("read", 0, "重新读取", Action::Read, cx)),
-            )
-            .children(
-                self.frame
-                    .test
-                    .clone()
-                    .map(|text| div().text_sm().child(text)),
-            )
-            .child(div().text_sm().text_color(rgb(p.muted)).child(format!(
-                "{} 个订阅 · 拖动左侧手柄排序    {}",
-                state.rows.len(),
-                if self.busy {
-                    "处理中…"
-                } else {
-                    &self.frame.notice
-                }
-            )))
-            .child(list)
+            .overflow_hidden()
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.strong))
+            .text_size(px(14.))
+            .track_focus(&self.focus)
+            .tab_group()
+            .on_key_down(cx.listener(Self::on_key))
+            .child(self.sidebar(layout, p, cx))
+            .child(body)
+            .when_some(self.sheet, |el, sheet| {
+                el.child(self.overlay(sheet, layout, p, cx))
+            })
     }
 }
 fn read_frame() -> Option<Frame> {
@@ -339,6 +653,21 @@ fn read_frame() -> Option<Frame> {
 }
 
 pub fn dispatch() {
+    #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some("--atlas-snapshots".as_ref()) {
+        qa::run();
+        std::process::exit(0)
+    }
+    #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some("--atlas-bench".as_ref()) {
+        qa::bench();
+        std::process::exit(0)
+    }
+    #[cfg(all(feature = "qa-atlas", target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some("--atlas-interactions".as_ref()) {
+        qa::interactions();
+        std::process::exit(0)
+    }
     let mode = std::env::args_os().nth(1);
     if mode.as_deref() == Some("--serylane-update-probe".as_ref()) {
         println!(
@@ -356,92 +685,80 @@ pub fn dispatch() {
             else {
                 std::process::exit(1)
             };
-            let Some(frame) = library.read() else {
-                std::process::exit(1)
-            };
-            let (tx, inbox) = std::sync::mpsc::sync_channel(1);
+            let (tx, inbox) = async_channel::bounded(1);
             let (sender, commands) = std::sync::mpsc::sync_channel(1);
-            let mut state = frame.state.clone();
+            // The instance lock is acquired first; overlap initial disk/YAML reads
+            // with native window creation. No interaction is accepted before a snapshot.
             std::thread::spawn(move || {
-                while let Ok((op, import)) = commands.recv() {
-                    let Some(next) = library.apply(&state, op, import) else {
-                        std::process::exit(1)
-                    };
-                    state = next.state.clone();
-                    if tx.send(next).is_err() {
+                let mut next = library.read();
+                loop {
+                    let state = next.as_ref().map(|frame| frame.state.clone());
+                    if tx.send_blocking(next).is_err() {
                         break;
+                    }
+                    let Ok((op, import)) = commands.recv() else {
+                        break;
+                    };
+                    next = match state {
+                        Some(previous) => library.apply(&previous, op, import),
+                        None if matches!(op, Action::Read) && import.is_none() => library.read(),
+                        None => None,
                     }
                 }
             });
-            launch(frame, inbox, Some(sender))
+            launch(None, inbox, Some(sender))
         }
         return;
     }
     let Some(frame) = read_frame() else {
         std::process::exit(2)
     };
-    let (tx, inbox) = std::sync::mpsc::sync_channel(1);
+    let (tx, inbox) = async_channel::bounded(1);
     std::thread::spawn(move || {
         while let Some(frame) = read_frame() {
-            if tx.send(frame).is_err() {
+            if tx.send_blocking(Some(frame)).is_err() {
                 break;
             }
         }
         std::process::exit(0);
     });
-    launch(frame, inbox, None)
+    launch(Some(frame), inbox, None)
 }
-fn launch(frame: Frame, inbox: std::sync::mpsc::Receiver<Frame>, local: Option<Local>) -> ! {
+fn launch(
+    initial: Option<Frame>,
+    inbox: async_channel::Receiver<Option<Frame>>,
+    local: Option<Local>,
+) -> ! {
     gpui_platform::application().run(move |cx| {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
-        let bounds = Bounds::centered(None, size(px(820.), px(690.)), cx);
+        // Leave room for platform decorations and the taskbar on smaller displays.
+        let mut opening = size(px(1120.), px(754.));
+        if let Some(display) = cx.primary_display() {
+            let area = display.visible_bounds().size;
+            opening.width = opening.width.min((area.width - px(36.)).max(px(620.)));
+            opening.height = opening.height.min((area.height - px(72.)).max(px(450.)));
+        }
+        let bounds = Bounds::centered(None, opening, cx);
         let task = cx.open_window(
             WindowOptions {
+                app_id: Some("com.cmmuu.serylane.gpui.preview".into()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(atlas::WINDOW_TITLE.into()),
+                    ..Default::default()
+                }),
+                icon: atlas::window_icon(),
+                window_min_size: Some(size(px(620.), px(450.))),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
             move |window, cx| {
                 cx.new(|cx| {
-                    cx.spawn_in(window, async move |view, cx| {
-                        loop {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(80))
-                                .await;
-                            if cx
-                                .update(|window, cx| {
-                                    view.update(cx, |this: &mut Dashboard, cx| {
-                                        if let Ok(frame) = this.inbox.try_recv() {
-                                            this.frame = frame;
-                                            this.busy = false;
-                                            cx.notify();
-                                        }
-                                        if window.is_visible() && window.is_window_active() {
-                                            if this.frame.testing
-                                                && this.last.elapsed() > Duration::from_secs(1)
-                                            {
-                                                this.send(Action::Read, cx);
-                                            }
-                                            if !cx.reduce_motion() {
-                                                cx.notify();
-                                            }
-                                        }
-                                    })
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                    })
-                    .detach();
-                    Dashboard {
-                        local,
-                        frame,
-                        inbox,
-                        busy: false,
-                        start: Instant::now(),
-                        last: Instant::now(),
-                    }
+                    let view = match initial {
+                        Some(frame) => Dashboard::new(frame, local, window, cx),
+                        None => Dashboard::opening(local, window, cx),
+                    };
+                    view.listen(window, inbox, cx);
+                    view
                 })
             },
         );

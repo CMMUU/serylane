@@ -48,7 +48,12 @@ def build(root, profile="debug"):
             shutil.copy2(gpui, binaries / PREVIEW)
             plist = contents / "Info.plist"
             info = plistlib.loads(plist.read_bytes())
-            info.update(CFBundleShortVersionString="0.1.3", CFBundleVersion="4")
+            resources = contents / "Resources"
+            resources.mkdir(exist_ok=True)
+            shutil.copy2(ROOT / "src-gpui/assets/atlas/atlas.icns", resources)
+            info.update(CFBundleShortVersionString="0.1.3", CFBundleVersion="4",
+                        CFBundleName="Serylane Atlas", CFBundleDisplayName="Serylane Atlas",
+                        CFBundleIconFile="atlas.icns")
             plist.write_bytes(plistlib.dumps(info))
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         probe(app, stable)
