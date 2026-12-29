@@ -1058,7 +1058,7 @@ window.addEventListener("serylane-fixture-lifecycle", ((event: CustomEvent<impor
 const buttonFeedbackQa = previewQuery.get('buttonFeedback') === '1';
 const buttonFeedbackCommands = new Set([
   'start_ai_health_check', 'start_node_test', 'cancel_node_test', 'test_proxy_delay',
-  'select_proxy', 'clear_proxy_selection', 'get_proxies', 'get_current_node_details', 'list_subscriptions',
+  'select_proxy', 'clear_proxy_selection', 'get_proxies', 'get_current_node_details', 'list_subscriptions', 'get_profile_details',
 ]);
 const fixtureNodeMutationCommands = new Set(['select_proxy', 'clear_proxy_selection']);
 type FixtureNodeReceiptCase = 'unverified' | 'fallback' | 'unavailable' | 'unknown' | 'rejected';

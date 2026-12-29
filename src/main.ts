@@ -2,7 +2,7 @@ import { applyAppLocale, prepareAppLocale, formatLocale, initialLocale, localeOp
 import { appLifecycle, type LifecycleSnapshot } from "./app-lifecycle";
 import { PageReads } from "./read-coordinator";
 import { stableMarkup } from "./stable-dom";
-import { mountSubscriptionWindow } from "./subscription-window";
+import { mountProfileWindow, mountSubscriptionWindow } from "./subscription-window";
 import { createDiagnostics, diagnosticRowsMarkup } from "./diagnostics";
 import { createAiHealth, aiHealthMarkup } from "./ai-health";
 import { mountSubscriptionEditor } from "./subscription-editor";
@@ -423,7 +423,7 @@ app.innerHTML = `
       <section class="view-stack is-hidden" id="profiles-view">
         <div class="split-grid">
           <article class="panel">
-            <div class="panel-heading"><div><div class="section-label">PROFILES</div><h2><!--i18n:ui-1bc96e670a8e29-->配置档案</h2></div><button class="button button-quiet" id="profiles-refresh"><!--i18n:ui-e28be7098db113-->刷新列表</button></div>
+            <div class="panel-heading"><div><div class="section-label">PROFILES</div><h2 id="profile-list-title"><!--i18n:ui-1bc96e670a8e29-->配置档案</h2></div><button class="button button-quiet" id="profiles-refresh"><!--i18n:ui-e28be7098db113-->刷新列表</button></div>
             <div id="profile-list" class="profile-list empty-state"><!--i18n:ui-05c0a49d7a954e-->还没有配置档案</div>
           </article>
           <article class="panel" id="profile-detail-panel">
@@ -1149,6 +1149,10 @@ const subscriptionWindow = document.documentElement.dataset.edition === "atlas"
   ? mountSubscriptionWindow($("#subscription-manager-list")!, renderSubscriptions)
   : null;
 
+const profileWindow = document.documentElement.dataset.edition === "atlas"
+  ? mountProfileWindow($("#profile-list")!, renderProfiles)
+  : null;
+
 function renderSubscriptions() {
   if (!['subscriptions'].includes(store.view)) return;
   const list = $("#subscription-manager-list");
@@ -1264,32 +1268,83 @@ function closeSubscriptionForm(returnFocus = true) {
   if (returnFocus && store.view === "subscriptions") $("#subscriptions-add")!.focus({ preventScroll: true });
 }
 
+function orderedProfiles() {
+  const remote: ProfileRecord[] = [], local: ProfileRecord[] = [];
+  for (const profile of store.profiles) {
+    (profile.source.type === "remote_subscription" ? remote : local).push(profile);
+  }
+  return [...remote, ...local];
+}
+
 function renderProfiles() {
-  if (!['profiles'].includes(store.view)) return;
+  if (store.view !== "profiles") return;
   const list = $("#profile-list");
   if (!list) return;
-  if (!store.profiles.length) {
+  const profiles = orderedProfiles();
+  const visible = profileWindow?.slice(profiles, store.activeProfile?.profile.id) ?? profiles;
+  if (!visible.length) {
     list.className = "profile-list empty-state";
-    setLocalizedText(list, "还没有配置档案");
+    setLocalizedText(list, profiles.length ? message("ui-12129b289261ad") : "还没有配置档案");
   } else {
-    list.className = "profile-list";
-    const rows = (profiles: ProfileRecord[]) => profiles.map((profile) => {
-        const active = store.activeProfile?.profile.id === profile.id;
-        const selected = store.selectedProfile?.profile.id === profile.id;
-        return `
-          <button class="profile-row ${active ? "is-active" : ""} ${selected ? "is-selected" : ""}" data-profile-id="${profile.id}">
-            <span class="profile-status"></span>
-            <span><strong>${escapeHtml(profile.displayName)}</strong><small>${escapeHtml(profileSourceLabel(profile))}</small></span>
-            <time>${escapeHtml(formatDate(profile.updatedAt))}</time>
-          </button>
-        `;
-      })
-      .join("");
-    const remote = store.profiles.filter(profile => profile.source.type === "remote_subscription");
-    const local = store.profiles.filter(profile => profile.source.type !== "remote_subscription");
-    list.innerHTML = `<h3 class="profile-source-heading"><!--i18n:ui-9e46e009e1192f-->订阅配置 · 与订阅同步</h3>${rows(remote) || "<p class=\"hint\"><!--i18n:ui-3c38970312cc1c-->尚未添加订阅</p>"}<h3 class="profile-source-heading"><!--i18n:ui-66be2e543e89b9-->本地 YAML</h3>${rows(local) || "<p class=\"hint\"><!--i18n:ui-95337169b21762-->尚无本地配置</p>"}`;
+    if (list.classList.contains("empty-state")) {
+      setPlainText(list, "", "");
+      list.className = "profile-list";
+    }
+    const rows = (items: ProfileRecord[]) => items.map(profile => {
+      const active = store.activeProfile?.profile.id === profile.id;
+      const selected = (store.selectedProfile ?? store.activeProfile)?.profile.id === profile.id;
+      const id = escapeHtml(profile.id);
+      return `
+        <button class="profile-row ${active ? "is-active" : ""} ${selected ? "is-selected" : ""}" data-profile-id="${id}" data-render-key="${id}" aria-pressed="${selected}" aria-current="${active}">
+          <span class="profile-status"></span>
+          <span><strong>${escapeHtml(profile.displayName)}</strong><small>${escapeHtml(profileSourceLabel(profile))}</small></span>
+          <time>${escapeHtml(formatDate(profile.updatedAt))}</time>
+        </button>
+      `;
+    }).join("");
+    const remote = visible.filter(p => p.source.type === "remote_subscription");
+    const local = visible.filter(p => p.source.type !== "remote_subscription");
+    // Omit an off-page section, never label it empty just because it is not mounted.
+    const all = profiles.length === visible.length;
+    const remoteSection = !all && !remote.length ? "" : `<h3 class="profile-source-heading"><!--i18n:ui-9e46e009e1192f-->订阅配置 · 与订阅同步</h3>${rows(remote) || '<p class="hint"><!--i18n:ui-3c38970312cc1c-->尚未添加订阅</p>'}`;
+    const localSection = !all && !local.length ? "" : `<h3 class="profile-source-heading"><!--i18n:ui-66be2e543e89b9-->本地 YAML</h3>${rows(local) || '<p class="hint"><!--i18n:ui-95337169b21762-->尚无本地配置</p>'}`;
+    if (profileWindow) stableMarkup(list, remoteSection + localSection);
+    else list.innerHTML = remoteSection + localSection;
   }
   renderProfileDetails();
+}
+
+function revealProfile(id: string) {
+  if (store.view !== "profiles" || !profileWindow) return;
+  profileWindow.revealAndFocus(orderedProfiles().findIndex(profile => profile.id === id));
+}
+
+let profileRequest = 0;
+async function openProfile(row: HTMLElement, id: string, fromSubscription = false) {
+  if (row.getAttribute("aria-busy") === "true") return;
+  const ticket = ++profileRequest, context = pageContext();
+  const relevant = () => ticket === profileRequest && context === pageContext() && row.isConnected;
+  row.setAttribute("aria-busy", "true");
+  try {
+    const details = await api.profileDetails(id);
+    if (!relevant()) return;
+    const current = store.profiles.find(p => p.id === id);
+    if (details.profile.id !== id || !current || details.profile.activeRevisionId !== current.activeRevisionId) {
+      toast("活动配置已变化，请重新读取。", "info");
+      return;
+    }
+    store.selectedProfile = { ...details, profile: current };
+    if (fromSubscription) {
+      navigate("profiles");
+      revealProfile(id);
+    } else {
+      renderProfiles();
+    }
+  } catch (error) {
+    if (relevant()) toast(errorMessage(error), "error");
+  } finally {
+    row.removeAttribute("aria-busy");
+  }
 }
 
 function renderProfileDetails() {
@@ -1304,7 +1359,8 @@ function renderProfileDetails() {
     return;
   }
   const { profile, summary, revisions } = details;
-  title.textContent = profile.displayName;
+  setPlainText(title, profile.displayName, "选择一个配置");
+  if (container.classList.contains("empty-state")) setPlainText(container, "", "");
   container.className = "profile-detail";
   container.innerHTML = `
     <div class="detail-grid">
@@ -2104,6 +2160,7 @@ async function createInline() {
   await refreshBase();
   store.selectedProfile = await api.profileDetails(result.profile.id);
   renderProfiles();
+  revealProfile(result.profile.id);
 }
 
 async function deleteProfileConfirmed(profileId: string, returnFocus: HTMLElement): Promise<boolean> {
@@ -2214,9 +2271,7 @@ async function handleSubscriptionAction(target: HTMLElement) {
   // The editor owns this action; opening it must not trigger a background list read.
   if (actionName === "edit" || subscriptionRefreshing.has(profileId) || subscriptionActivating === profileId) return;
   if (actionName === "versions") {
-    store.selectedProfile = await api.profileDetails(profileId);
-    renderProfiles();
-    navigate("profiles");
+    await openProfile(target, profileId, true);
     return;
   }
   if (actionName === "openai-generate") {
@@ -2987,6 +3042,7 @@ const manualOutbound = mountManualOutbound($("#manual-view")!, {
   changed: async state => { store.manualOutbound = state; store.proxies = null; overviewNodeDetails = {}; renderManualMode(); renderProxies(); await refreshBase(); },
 });
 $("#proxy-mode-restore")!.addEventListener("click", () => void manualOutbound.enableAi());
+let manualProfileOptions = "";
 function renderManualMode() {
   nodeTests.render();
   const ai = store.manualOutbound?.mode === "ai" && !store.manualOutbound?.legacySelection;
@@ -2997,7 +3053,12 @@ function renderManualMode() {
   if (store.manualOutbound && store.view === "manual") manualOutbound.accept(store.manualOutbound);
   const select = $("#manual-profile") as HTMLSelectElement;
   if (store.view === "manual" && document.activeElement !== select) {
-    select.innerHTML = "<option value=\"\"><!--i18n:ui-7671e6caf98971-->请选择配置</option>" + store.profiles.map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.displayName)}${profile.source.type === 'remote_subscription' ? '' : ' · 本地 YAML'}</option>`).join('');
+    const markup = "<option value=\"\"><!--i18n:ui-7671e6caf98971-->请选择配置</option>" + store.profiles.map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.displayName)}${profile.source.type === 'remote_subscription' ? '' : ' · 本地 YAML'}</option>`).join('');
+    // A health update should not rebuild a large native pop-up or reset type-ahead.
+    if (markup !== manualProfileOptions) {
+      select.innerHTML = markup;
+      manualProfileOptions = markup;
+    }
     select.value = store.activeProfile?.profile.id ?? '';
   }
   for (const id of ["home-routing-mode", "manual-routing-mode"]) document.querySelectorAll<HTMLButtonElement>(`#${id} button`).forEach(button => {
@@ -3035,7 +3096,7 @@ function navigate(view: ViewName) {
   // hidden profile selector when opening unrelated pages, or the table twice.
   if (view === "overview" || view === "manual" || view === "proxies" || view === "subscriptions") renderManualMode();
   switch (view) {
-    case "overview": renderOverview(); renderOverviewNodes(); break;
+    case "overview": renderOverview(); break;
     case "profiles": renderProfiles(); break;
     case "subscriptions": renderSubscriptions(); break;
     case "settings": renderSettings(); break;
@@ -3204,8 +3265,7 @@ $("#create-inline")!.addEventListener("click", () => void createInline());
 $("#profile-list")!.addEventListener("click", async (event) => {
   const row = (event.target as HTMLElement).closest<HTMLElement>("[data-profile-id]");
   if (!row?.dataset.profileId) return;
-  store.selectedProfile = await api.profileDetails(row.dataset.profileId);
-  renderProfiles();
+  await openProfile(row, row.dataset.profileId);
 });
 $("#profile-detail")!.addEventListener("click", (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>("[data-profile-action]");

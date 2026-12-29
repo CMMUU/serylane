@@ -32,7 +32,7 @@ await page.addInitScript(() => {
   if (theme) localStorage.setItem("routedeck:test-fixture:theme-preview:v1", JSON.stringify({ theme, systemDark: theme === "dark" }));
 });
 const open = async (rows = 5, theme = "light") => {
-  await page.goto(base + "/tests/fixtures/theme-preview.html?presentation=1&platform=macos&subscriptionScenario=table&localYaml=1&atlasRows=" + rows + "&atlasTheme=" + theme);
+  await page.goto(base + "/tests/fixtures/theme-preview.html?presentation=1&platform=macos&subscriptionScenario=table&localYaml=1&atlasRows=" + rows + "&buttonFeedback=1&atlasTheme=" + theme);
   assert.equal(await page.locator("html").getAttribute("data-edition"), "atlas");
   await page.locator(".atlas-find").waitFor();
   await page.waitForFunction(() => document.getElementById("overview-profile")?.textContent?.includes("日常主线"));
@@ -149,6 +149,64 @@ try {
   await shot("library-1000");
   await clean();
   console.log("OK all 1,000 subscriptions in order in 40 windows, NFKC, detail mount, active item jump, no writes");
+  await search.fill("９９９");
+  await rows.first().locator(".sub-more").click();
+  await page.locator('[data-subscription-action="versions"][data-profile-id="fixture-table-999"]').click();
+  const profiles = page.locator("#profile-list .profile-row");
+  const controls = page.locator(".atlas-profile-pages");
+  const selected = page.locator("#profile-list .profile-row.is-selected");
+  await selected.waitFor();
+  assert.equal(await selected.getAttribute("data-profile-id"), "fixture-table-999");
+  assert.equal(await page.locator("#profile-list :focus").getAttribute("data-profile-id"), "fixture-table-999");
+  assert.equal(await controls.locator("select").inputValue(), "39");
+  assert.equal(await profiles.count(), 25);
+  await controls.locator("[data-page=local]").click();
+  assert.equal(await page.locator("#profile-list :focus").getAttribute("data-profile-id"), "fixture-local");
+  assert.equal(await profiles.count(), 1);
+  assert.match(await page.locator("#profile-list").innerText(), /本地 YAML/);
+  assert.doesNotMatch(await page.locator("#profile-list").innerText(), /尚未添加订阅/);
+  await controls.locator("input").fill("no matches");
+  assert.equal(await profiles.count(), 0);
+  await controls.locator("input").fill("８４７");
+  assert.equal(await profiles.first().getAttribute("data-profile-id"), "fixture-table-847");
+  await controls.locator("[data-page=current]").click();
+  assert.equal(await page.locator("#profile-list :focus").getAttribute("data-profile-id"), "fixture-table-1");
+  assert.equal(await profiles.count(), 25);
+  const gate = (action, outcome) => page.evaluate(({ action, outcome }) => {
+    window.dispatchEvent(new CustomEvent("serylane-fixture-button-feedback", { detail: {
+      command: "get_profile_details", stage: "reply", action, outcome,
+    } }));
+  }, { action, outcome });
+  const held = length => page.waitForFunction(length =>
+    JSON.parse(document.documentElement.dataset.fixtureButtonFeedback).holds.length === length, length);
+  await gate("arm", "hold");
+  await profiles.nth(0).click();
+  await held(1);
+  assert.equal(await profiles.nth(0).getAttribute("aria-busy"), "true");
+  await profiles.nth(0).click();
+  const calls = await page.evaluate(() => JSON.parse(document.documentElement.dataset.fixtureButtonFeedback).calls);
+  assert.equal(calls.filter(c => c.command === "get_profile_details" && c.args.profileId === "fixture-table-0").length, 1);
+  await profiles.nth(2).click();
+  await page.waitForFunction(() => document.getElementById("profile-detail-title").textContent === "旅行备用");
+  await gate("release", "success");
+  await held(0);
+  assert.equal(await selected.getAttribute("data-profile-id"), "fixture-table-2");
+  assert.equal(await page.locator("#profile-detail-title").textContent(), "旅行备用");
+  assert.equal(await page.locator("#profile-list .profile-row.is-active").getAttribute("data-profile-id"), "fixture-table-1");
+  assert.equal(await page.locator("#profile-list :focus").getAttribute("data-profile-id"), "fixture-table-2");
+  assert.equal(await selected.getAttribute("aria-current"), "false");
+  assert.equal(await page.locator('#profile-list [aria-current="true"]').getAttribute("data-profile-id"), "fixture-table-1");
+  await shot("profiles-1000");
+  await go("subscriptions");
+  await gate("arm", "hold");
+  await page.locator('[data-subscription-action="versions"][data-profile-id="fixture-table-999"]').click();
+  await held(1);
+  await go("overview");
+  await gate("release", "success");
+  await held(0);
+  assert.equal(await page.locator("html").getAttribute("data-view"), "overview");
+  await clean();
+  console.log("OK deep link to page 40, YAML & current profile jump, late replies and rapid selections");
   await page.setViewportSize({ width: 900, height: 640 });
   await open(5, "dark");
   for (const v of views) await check(v, "small-dark");
@@ -167,6 +225,20 @@ try {
     assert.ok(await palette.isHidden());
     await clean();
   }
+  await open(1000, "dark");
+  for (const { id } of languages) {
+    await go("settings");
+    await page.locator("#settings-language").selectOption(id);
+    await page.waitForFunction(id => document.documentElement.lang === id
+      && !document.getElementById("settings-language").disabled, id);
+    for (const view of ["profiles", "subscriptions"]) {
+      await check(view, null);
+      const step = page.locator("#" + view + "-view .atlas-step");
+      assert.ok(await step.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+        el.firstElementChild.offsetTop === el.lastElementChild.offsetTop));
+    }
+  }
+  await clean();
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(5, "purple");
   for (const v of views) await check(v, v === "overview" ? "iris" : null);

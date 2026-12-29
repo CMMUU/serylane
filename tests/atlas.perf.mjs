@@ -62,6 +62,70 @@ async function coldStart(browser, base, n) {
   await page.waitForFunction(() => window.atlasReady && document.querySelector("#overview-profile")?.textContent?.includes("日常主线"));
   return page;
 }
+// Cycle visible navigation in the same isolated Chromium process. One animation
+// frame is a scheduling landmark, not a measurement of compositor presentation.
+async function navigation(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Performance.enable");
+  async function memory() {
+    await cdp.send("HeapProfiler.collectGarbage");
+    const { metrics } = await cdp.send("Performance.getMetrics");
+    const values = Object.fromEntries(metrics.map(m => [m.name, m.value]));
+    return { heap: values.JSHeapUsedSize, nodes: values.Nodes, listeners: values.JSEventListeners };
+  }
+  async function batch(rounds) {
+    return page.evaluate(async loops => {
+      const nav = [...document.querySelectorAll(".nav-item[data-view]")].filter(el => el.offsetWidth > 0);
+      if (nav.length !== 11) throw Error("expected 11 manager views");
+      const samples = [], longTasks = [];
+      const observer = new PerformanceObserver(entries => {
+        for (const task of entries.getEntries()) longTasks.push(task.duration);
+      });
+      observer.observe({ type: "longtask" });
+      const draw = () => new Promise(resolve => requestAnimationFrame(resolve));
+      try {
+        for (let i = 0; i < loops; i++) {
+          for (const button of nav) {
+            const view = button.dataset.view;
+            const t = performance.now();
+            button.click();
+            const dispatch = performance.now() - t;
+            if (document.documentElement.dataset.view !== view || button.getAttribute("aria-current") !== "page") {
+              throw Error("wrong current page: " + view);
+            }
+            await draw();
+            const untilFrame = performance.now() - t;
+            if (document.documentElement.dataset.view !== view || !document.getElementById(view + "-view")?.offsetWidth) {
+              throw Error("page not visible: " + view);
+            }
+            samples.push({ view, dispatch, untilFrame });
+          }
+        }
+        await draw();
+        await draw();
+      } finally {
+        observer.disconnect();
+      }
+      return { samples, longTasks };
+    }, rounds);
+  }
+  await batch(2);
+  const initial = await memory();
+  const first = await batch(10);
+  const mid = await memory();
+  const last = await batch(10);
+  const end = await memory();
+  const samples = [...first.samples, ...last.samples];
+  const summary = Object.fromEntries(Array.from(new Set(samples.map(r => r.view)), view => {
+    const rows = samples.filter(r => r.view === view);
+    return [view, { dispatch: stats(rows.map(r => r.dispatch)), untilFrame: stats(rows.map(r => r.untilFrame)) }];
+  }));
+  assert.equal(samples.length, 220);
+  assert.equal(await page.locator("#fixture-runtime-error-count").textContent(), "0");
+  assert.equal(await page.locator("#fixture-network-mutation-count").textContent(), "0");
+  return { initial, mid, end, samples, summary, longTasks: [...first.longTasks, ...last.longTasks] };
+}
+
 async function run(browser, base) {
   const startups = [], scenes = [];
   let js;
@@ -109,9 +173,18 @@ async function run(browser, base) {
     scenes.push({ n, times, stats: summary });
     await page.close();
   }
+  const cycles = {};
+  if (process.argv.includes("--navigation")) {
+    for (const n of [5, 1000]) {
+      const page = await coldStart(browser, base, n);
+      const data = cycles[n] = await navigation(page);
+      console.log(n, "navigation", data.summary.profiles, "long tasks", data.longTasks.length, "nodes", data.end.nodes);
+      await page.close();
+    }
+  }
   assert.deepEqual(errors, []);
   assert.deepEqual(outside, []);
-  await writeFile(report, JSON.stringify({ js, startups, scenes, errors, outside }, null, 2), { flag: "wx" });
+  await writeFile(report, JSON.stringify({ js, startups, scenes, cycles, errors, outside }, null, 2), { flag: "wx" });
 }
 let server, browser;
 try {

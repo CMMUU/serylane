@@ -285,18 +285,20 @@
   [data-edition="atlas"] :is(.sidebar .nav-item[aria-current=page], #atlas-options [aria-selected=true]) { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 
-[data-edition="atlas"] .atlas-pages:not([hidden]) {
+[data-edition="atlas"] .atlas-pager:not([hidden]) {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   position: sticky; inset-block-start: 0; z-index: 1;
   background: var(--bg); padding: 8px 0; margin-bottom: 6px;
   font-variant-numeric: tabular-nums; font-size: 13px;
 }
-.atlas-pages input[type=search] { flex: 1; min-width: 150px; max-width: 350px; }
-.atlas-pages select { width: auto; }
-.atlas-pages :is(input, select) { min-height: 36px; height: 36px; font-size: 13px; padding-block: 4px; }
-.atlas-pages output { margin-inline-end: auto; padding-inline: 5px; color: var(--muted); }
-.atlas-pages .button:is([data-page=prev], [data-page=next]) { min-width: 36px; font-size: 19px; line-height: 20px; }
-[dir=rtl] .atlas-pages :is([data-page=prev], [data-page=next]) { transform: scaleX(-1); }
+.atlas-pager input[type=search] { flex: 1; min-width: 150px; max-width: 350px; }
+.atlas-pager select { width: auto; }
+.atlas-step { display: flex; align-items: center; gap: 5px; max-width: 100%; }
+.atlas-step select { min-width: 0; }
+.atlas-pager :is(input, select) { min-height: 36px; height: 36px; font-size: 13px; padding-block: 4px; }
+.atlas-pager output { margin-inline-end: auto; padding-inline: 5px; color: var(--muted); }
+.atlas-pager .button:is([data-page=prev], [data-page=next]) { min-width: 36px; font-size: 19px; line-height: 20px; }
+[dir=rtl] .atlas-pager :is([data-page=prev], [data-page=next]) { transform: scaleX(-1); }
 [data-edition="atlas"] .warning-box { background: var(--panel-soft); border-color: var(--line); font-size: 13px; }
 [data-edition="atlas"] #proxy-mode-notice:not([hidden]) { display: flex; align-items: center; gap: 16px; justify-content: space-between; margin-block: 4px 16px; padding: 12px 16px; }
 #proxy-mode-notice p { margin: 0; font-size: 13px; line-height: 20px; color: var(--secondary); }
@@ -313,3 +315,34 @@
 [data-edition="atlas"] .control-icon svg { width: 20px; height: 20px; }
 [data-edition="atlas"] .control-tile:has(:checked) .control-icon { color: var(--accent); background: var(--nav-active); }
 [data-edition="atlas"] .control-tile:not(:has(:checked)) .control-icon { color: var(--muted); background: var(--panel); border: 1px solid var(--line); }
+
+/* The profile shelf shares paging with subscriptions but sits inside a narrow panel. */
+[data-edition="atlas"] .atlas-profile-pages:not([hidden]) {
+  position: static; background: transparent; gap: 6px 5px; padding: 2px 0 8px;
+}
+.atlas-profile-pages input[type=search] { min-width: 96px; max-width: none; flex: 1 1 62%; }
+.atlas-profile-pages :is(button, select, output) { font-size: 12px; }
+.atlas-profile-pages button.button { padding-inline: 8px; }
+.atlas-profile-pages [data-page=local][hidden], .atlas-pages [data-page=local] { display: none; }
+.atlas-profile-pages select { min-width: 0; max-width: 112px; }
+.atlas-profile-pages .atlas-step { gap: 4px; margin-inline-start: auto; }
+.atlas-profile-pages .atlas-step button.button { min-width: 30px; width: 30px; padding-inline: 5px; }
+.atlas-profile-pages .atlas-step select { padding-inline: 5px; }
+[data-edition="atlas"] .profile-row { grid-template-columns: 14px minmax(0, 1fr) auto; gap: 8px; }
+[data-edition="atlas"] .profile-row .profile-status { justify-self: center; }
+[data-edition="atlas"] .profile-row.is-active:not(.is-selected) { border-color: var(--line); }
+[data-edition="atlas"] .profile-row.is-active:not([aria-busy=true]) .profile-status {
+  background: transparent; color: var(--success); border-radius: 0;
+  width: 7px; height: 12px; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+[data-edition="atlas"] .profile-row.is-selected { border-color: var(--line-strong); background: var(--accent-soft); }
+[data-edition="atlas"] .profile-row[aria-busy=true] .profile-status {
+  background: none; border: 1.5px solid var(--accent); border-inline-end-color: transparent;
+  height: 12px; width: 12px; animation: atlas-reading .75s linear infinite;
+}
+[data-edition="atlas"] [data-subscription-action=versions][aria-busy=true] { cursor: progress; opacity: .6; }
+@keyframes atlas-reading { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  [data-edition="atlas"] .profile-row[aria-busy=true] .profile-status { animation: none; }
+}
