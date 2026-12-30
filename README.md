@@ -31,6 +31,7 @@ Serylane is an independent project. Bring your own proxy subscription or Mihomo 
 ## Downloads and updates
 
 - The [download center](https://downloads.cmmuu.com/projects/serylane) supplies the installers. Windows, macOS, and Linux each have x64 and ARM64 builds. On macOS, choose **Intel (x64)** or **Apple silicon (M series, ARM64)**.
+- Website downloads use `dl.cmmuu.com` when the mirror matches the verified release. Stable and [Atlas preview](https://downloads.cmmuu.com/projects/serylane#preview) files are separate. The preview installer updates an existing app; for a new installation, choose stable. On Mac, use **Quit Serylane** in the menu bar before updating. Closing its window leaves it running.
 - In-app updates check stable releases in this order: direct GitHub access, Serylane's GitHub accelerator, GitHub through the running Serylane proxy, then the download center. The result shows which source the app used.
 - If automatic checks are enabled, the app checks in the background after startup. The lower-right notification or sidebar version indicator opens **Settings → Software update** at the download action. The website verifies the current release in the download center every time you select an installer.
 - Downloads support cancellation and a limited number of retries. The app verifies the signature and SHA-256 before offering installation. Checking and downloading keep the proxy running. Confirming installation and restarting briefly interrupt connections. On Linux, in-app updates support AppImage.

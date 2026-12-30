@@ -1,6 +1,7 @@
 import { TARGETS, ReleaseError } from './releases.ts';
 import type { Fetcher, Target } from './releases.ts';
-import { centerCatalog, verifyCenterAsset } from './center.ts';
+import { centerCatalog } from './center.ts';
+import { resolveDelivery } from './delivery.ts';
 import { GITHUB_UPDATE_PATH, githubUpdate } from './github-updates.ts';
 import type { GithubUpdateCache } from './github-updates.ts';
 
@@ -37,12 +38,11 @@ export async function handle(request: Request, env: Pick<Env, 'ASSETS'>, fetcher
     const catalog = await centerCatalog(fetcher);
     if (isAPI) result = response(JSON.stringify(catalog), 200, undefined, { 'X-Serylane-Resolver': 'download-center' });
     else {
-      const asset = catalog.assets[target];
-      await verifyCenterAsset(fetcher, asset);
-      const headers = { 'X-Serylane-Version': catalog.version, 'X-Serylane-Channel': 'hk', 'X-Serylane-Resolver': 'download-center' };
+      const delivery = await resolveDelivery(fetcher, catalog, target);
+      const headers = { 'X-Serylane-Version': catalog.version, 'X-Serylane-Channel': delivery.channel, 'X-Serylane-Resolver': 'download-center' };
       result = isResolve
-        ? response(JSON.stringify({ version: catalog.version, channel: 'hk', url: asset.fileUrl }), 200, undefined, headers)
-        : new Response(null, { status: 302, headers: { ...HEADERS, ...headers, Location: asset.fileUrl } });
+        ? response(JSON.stringify({ version: catalog.version, ...delivery }), 200, undefined, headers)
+        : new Response(null, { status: 302, headers: { ...HEADERS, ...headers, Location: delivery.url } });
     }
   } catch (error) {
     // Log only bounded, internal codes; never include URLs, credentials or response bodies.

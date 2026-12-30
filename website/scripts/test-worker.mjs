@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { handle } from '../src/worker.ts';
 import { TARGETS, HK_FILES, filenames } from '../src/releases.ts';
 import { CENTER, CENTER_API } from '../src/center.ts';
+import { receiptUrl, R2_STABLE } from '../src/delivery.ts';
 const env = { ASSETS: { fetch: () => new Response('static-assets') } };
 const request = (path, method = 'GET') => new Request('https://serylane.cmmuu.com' + path, { method });
 const accelerator = '/api/update/github/';
@@ -97,6 +98,7 @@ function upstream(data, override = () => undefined) {
     const altered = await override(url, init);
     if (altered) return altered;
     if (url === CENTER_API) return Response.json(data);
+    if (url === receiptUrl(data.version)) return new Response(null, { status: 404 });
     const asset = Object.values(data.assets).find(a => url === a.fileUrl);
     assert.ok(asset, 'No alternate source may be called');
     assert.equal(init.method, 'HEAD', 'Never download installer bodies in the website worker');
@@ -123,7 +125,7 @@ test('six center-only routes and resolve APIs preserve version and exact archite
     else if (!api) assert.equal(reply.headers.get('location'), data.assets[target].fileUrl);
     if (method === 'HEAD') assert.equal(await reply.text(), '');
     noCache(reply);
-    assert.deepEqual(calls, [{ url: CENTER_API, method: 'GET' }, { url: data.assets[target].fileUrl, method: 'HEAD' }]);
+    assert.deepEqual(calls, [{ url: CENTER_API, method: 'GET' }, { url: receiptUrl(data.version), method: 'GET' }, { url: data.assets[target].fileUrl, method: 'HEAD' }]);
   }
 });
 test('catalog is refreshed each request; source publishing a new version never uses a stored snapshot', async () => {
@@ -252,12 +254,12 @@ test('archive HEAD must confirm exact size and non-HTML file, with no redirects'
     new Response(null, { headers: { 'content-length': '1000', 'content-type': 'application/octet-stream', location: data.assets['windows-arm64'].fileUrl } }),
   ];
   for (const response of bad) {
-    const { fetcher, calls } = upstream(data, url => url === CENTER_API ? undefined : response);
+    const { fetcher, calls } = upstream(data, url => url === data.assets['windows-x64'].fileUrl ? response : undefined);
     const reply = await handle(request('/download/windows-x64', 'HEAD'), env, fetcher);
     assert.equal(reply.status, 503);
     assert.equal(await reply.text(), '');
-    assert.equal(calls.length, 2);
-    assert.ok(calls.every(call => call.url === CENTER_API || call.url === data.assets['windows-x64'].fileUrl));
+    assert.deepEqual(calls, [{ url: CENTER_API, method: 'GET' }, { url: receiptUrl(data.version), method: 'GET' },
+      { url: data.assets['windows-x64'].fileUrl, method: 'HEAD' }]);
   }
 });
 
@@ -275,5 +277,74 @@ test('retired comment routes return no-store 404 without contacting GitHub or th
         else assert.deepEqual(await reply.json(), { error: 'NOT_FOUND' });
       }
     }
+  }
+});
+
+function r2Fixture(data) {
+  const assets = Object.fromEntries(TARGETS.map(key => {
+    const { filename, size, sha256 } = data.assets[key];
+    return [key, { filename, size, sha256, etag: '1'.repeat(32) }];
+  }));
+  return { project: 'serylane', schemaVersion: 1, channel: 'stable', version: data.version, assets };
+}
+function r2Headers(file) {
+  return { 'content-type': 'application/octet-stream', 'content-length': String(file.size),
+    etag: `"${file.etag}"`, 'content-disposition': `attachment; filename="${file.filename}"` };
+}
+test('release receipts authorize only the exact six stable objects; Worker checks storage before redirect or JSON', async () => {
+  const data = fixture(), good = r2Fixture(data);
+  for (const key of TARGETS) for (const method of ['GET', 'HEAD']) for (const prefix of ['/download/', '/api/download/']) {
+    const row = good.assets[key], url = `${R2_STABLE}/${data.version}/${row.filename}`;
+    const { fetcher, calls } = upstream(data, path => {
+      if (path === receiptUrl(data.version)) return Response.json(good);
+      if (path === url) return new Response(null, { headers: r2Headers(row) });
+    });
+    const res = await handle(request(prefix + key, method), env, fetcher);
+    assert.equal(res.headers.get('x-serylane-channel'), 'r2');
+    assert.equal(res.headers.get('x-serylane-version'), data.version);
+    noCache(res);
+    if (prefix === '/download/') {
+      assert.equal(res.status,302); assert.equal(res.headers.get('location'),url);
+    } else if (method === 'GET') assert.deepEqual(await res.json(), { version:data.version, channel:'r2', url });
+    assert.deepEqual(calls, [{ url:CENTER_API,method:'GET' }, { url:receiptUrl(data.version),method:'GET' }, { url,method:'HEAD' }]);
+  }
+});
+test('missing or stale proof and storage faults use only the original same-file archive', async () => {
+  const data = fixture(), key = 'macos-arm64', good = r2Fixture(data);
+  const url = `${R2_STABLE}/${data.version}/${good.assets[key].filename}`;
+  for (const issue of ['schema','project','version','preview','partial','size','filename','digest','redirect','timeout','oversize',
+      'missing','etag','moved','body','length','disposition','offline']) {
+    const receipt = structuredClone(good);
+    if (issue === 'schema') receipt.schemaVersion = 0;
+    if (issue === 'project') receipt.project = 'other';
+    if (issue === 'version') receipt.version = 'v0.7.34';
+    if (issue === 'preview') receipt.channel = 'preview';
+    if (issue === 'partial') delete receipt.assets['windows-x64'];
+    if (issue === 'size') receipt.assets[key].size++;
+    if (issue === 'filename') receipt.assets[key].filename = receipt.assets['macos-x64'].filename;
+    if (issue === 'digest') receipt.assets[key].sha256 = '0'.repeat(64);
+    const { fetcher, calls } = upstream(data, path => {
+      if (path === receiptUrl(data.version)) {
+        if (issue === 'redirect') return Response.redirect('https://example.test/receipt');
+        if (issue === 'timeout') throw new Error('timeout');
+        if (issue === 'oversize') return Response.json({ ...receipt, padding:' '.repeat(8192) });
+        return Response.json(receipt);
+      }
+      if (path !== url) return;
+      const headers = r2Headers(good.assets[key]);
+      if (issue === 'missing') return new Response(null, {status:404});
+      if (issue === 'offline') throw new Error('offline');
+      if (issue === 'etag') headers.etag = '"0"';
+      if (issue === 'moved') headers.location = 'https://example.test/redirect';
+      if (issue === 'body') headers['content-type'] = 'text/html';
+      if (issue === 'length') headers['content-length'] = '2';
+      if (issue === 'disposition') headers['content-disposition'] = 'attachment; filename="other"';
+      return new Response(null,{headers});
+    });
+    const res = await handle(request('/download/' + key), env, fetcher);
+    assert.equal(res.headers.get('location'), data.assets[key].fileUrl, issue);
+    assert.equal(res.headers.get('x-serylane-channel'), 'hk');
+    assert.equal(calls.at(-1).url, data.assets[key].fileUrl);
+    assert.equal(calls.some(c => c.url === url), ['missing','etag','moved','body','length','disposition','offline'].includes(issue));
   }
 });
