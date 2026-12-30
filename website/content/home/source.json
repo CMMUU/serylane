@@ -20,7 +20,7 @@
     "ui": "nav"
   },
   {
-    "source": "Capabilities",
+    "source": "Features",
     "id": 4,
     "ui": "capabilities"
   },
@@ -65,11 +65,7 @@
     "ui": "open"
   },
   {
-    "source": "AN OPEN-SOURCE DESKTOP PROXY CLIENT",
-    "id": 13
-  },
-  {
-    "source": "Your network.",
+    "source": "Your traffic.",
     "id": 14
   },
   {
@@ -77,33 +73,24 @@
     "id": 15
   },
   {
-    "source": "Bring your config. Choose your routes.",
+    "source": "An open-source desktop proxy built on Mihomo.",
     "id": 16
   },
   {
-    "source": "See what’s happening.",
+    "source": "Manage subscriptions, switch nodes and route traffic by domain.",
     "id": 17
   },
   {
-    "source": "Powered by Mihomo. Built for your desktop.",
-    "id": 18
-  },
-  {
-    "source": "Download Serylane",
+    "source": "Download stable",
     "id": 19
   },
   {
-    "source": "View on GitHub",
+    "source": "Get preview",
     "id": 20
   },
   {
     "source": "Windows",
     "id": 21,
-    "invariant": true
-  },
-  {
-    "source": "/",
-    "id": 22,
     "invariant": true
   },
   {
@@ -117,28 +104,15 @@
     "invariant": true
   },
   {
-    "source": "Your config",
+    "source": "For updating an existing Serylane installation only.",
     "id": 25
-  },
-  {
-    "source": "Manual nodes",
-    "id": 26
-  },
-  {
-    "source": "Rule-based routing",
-    "id": 27
-  },
-  {
-    "source": "Domain routing",
-    "id": 28,
-    "ui": "routing"
   },
   {
     "source": "Off by default",
     "id": 29
   },
   {
-    "source": "Concept diagram — not live traffic",
+    "source": "Sample data · not live traffic",
     "id": 30
   },
   {
@@ -147,117 +121,32 @@
     "ui": "pause"
   },
   {
-    "source": "01 / PURPOSEFUL CONTROL",
-    "id": 32
-  },
-  {
-    "source": "You decide.",
-    "id": 33
-  },
-  {
-    "source": "The details",
-    "id": 34
-  },
-  {
-    "source": "stay visible.",
-    "id": 35
-  },
-  {
-    "source": "Explore the workflow",
-    "id": 36
-  },
-  {
-    "source": "01",
-    "id": 37,
-    "invariant": true
-  },
-  {
-    "source": "CONTROL",
-    "id": 38
-  },
-  {
-    "source": "Know your config.",
+    "source": "Manage subscriptions",
     "id": 39
   },
   {
-    "source": "Review subscription usage, expiry and refresh state, without losing the details.",
+    "source": "Check usage, expiry dates and update status in one place.",
     "id": 40
   },
   {
-    "source": "02",
-    "id": 41,
-    "invariant": true
-  },
-  {
-    "source": "CONFIGURE",
-    "id": 42
-  },
-  {
-    "source": "Set clear boundaries.",
+    "source": "Choose a node",
     "id": 43
   },
   {
-    "source": "Choose your exits. Enable domain routing only when you need it.",
+    "source": "Compare latency, then select an exit for new connections.",
     "id": 44
   },
   {
-    "source": "03",
-    "id": 45,
-    "invariant": true
-  },
-  {
-    "source": "OBSERVE",
-    "id": 46
-  },
-  {
-    "source": "Inspect each step.",
+    "source": "Diagnose connections",
     "id": 47
   },
   {
-    "source": "Explore connections, logs and step-by-step diagnostic results.",
+    "source": "Trace routing decisions and check where a connection failed.",
     "id": 48
   },
   {
-    "source": "Domain routing is off by default. Saving settings and applying them are separate actions.",
-    "id": 49
-  },
-  {
-    "source": "Technology and license",
-    "id": 50
-  },
-  {
-    "source": "Mihomo core",
-    "id": 51
-  },
-  {
-    "source": "Rust + Tauri 2",
-    "id": 52,
-    "invariant": true
-  },
-  {
-    "source": "GPL-3.0-only",
-    "id": 53,
-    "invariant": true
-  },
-  {
-    "source": "02 / MADE FOR YOUR DESKTOP",
-    "id": 54
-  },
-  {
-    "source": "Choose your",
+    "source": "Download Serylane",
     "id": 55
-  },
-  {
-    "source": "platform.",
-    "id": 56
-  },
-  {
-    "source": "The right package.",
-    "id": 57
-  },
-  {
-    "source": "One Download Center.",
-    "id": 58
   },
   {
     "source": "Verify your download",
@@ -353,16 +242,8 @@
     "id": 78
   },
   {
-    "source": "03 / BEFORE YOU START",
-    "id": 79
-  },
-  {
-    "source": "A few clear",
+    "source": "Common questions",
     "id": 80
-  },
-  {
-    "source": "answers.",
-    "id": 81
   },
   {
     "source": "Are nodes or subscriptions included?",
@@ -395,14 +276,6 @@
   {
     "source": "Platform limitations",
     "id": 89
-  },
-  {
-    "source": "Clear.",
-    "id": 90
-  },
-  {
-    "source": "Intentional.",
-    "id": 91
   },
   {
     "source": "Footer navigation",

@@ -31,7 +31,10 @@ test('static byte proof includes every canonical locale page and shared theme re
   for (const page of contentRoutes.keys()) assert.ok(Object.hasOwn(STATIC_ASSETS, page));
   assert.ok(Object.hasOwn(STATIC_ASSETS, '/language.js'));
   assert.ok(!Object.hasOwn(STATIC_ASSETS, '/docs-comments.js'));
-  assert.ok(Object.hasOwn(STATIC_ASSETS, '/theme.js'));
+  for (const asset of ['/theme.js', '/atlas.js', '/atlas.css', '/assets/fiber-night.webp', '/assets/fiber-day.webp',
+    '/assets/atlas-orbit.webp', '/assets/orbit-left.webp', '/assets/orbit-right.webp', '/assets/PlusJakartaSans.ttf', '/assets/OFL.txt']) {
+    assert.ok(Object.hasOwn(STATIC_ASSETS, asset), asset + ': covered by the deployed byte proof');
+  }
   assert.ok(Object.hasOwn(STATIC_ASSETS, '/assets/serylane-mark.png'));
   assert.ok(!Object.keys(STATIC_ASSETS).some(path => /index\.html|\/404/.test(path)));
   const manifest = await staticAssetManifest();
@@ -50,7 +53,9 @@ test('static byte proof includes every canonical locale page and shared theme re
   await assert.rejects(verifyStatic(marker, fetcher('/zh/')));
   await assert.rejects(verifyStatic(marker, fetcher('/zh/docs/routing')));
   await assert.rejects(verifyStatic(marker, fetcher('/ar/docs/guide/')));
-  await assert.rejects(verifyStatic(marker, fetcher('/theme.js')));
+  for (const asset of ['/theme.js', '/atlas.js', '/assets/serylane-mark.png']) {
+    await assert.rejects(verifyStatic(marker, fetcher(asset)));
+  }
 });
 
 test('unknown English and Chinese paths must remain real noindex 404s', async () => {

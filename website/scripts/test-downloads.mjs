@@ -123,7 +123,7 @@ for (const [path, language] of [['../public/index.html', 'en'], ['../public/zh/i
     : { loading: /Checking the latest/, latest: /Latest stable release:/, unavailable: /could not be verified/, retry: /retry/i, started: /Handed to your browser/, checking: /Checking the download center/ };
   assert.equal(source.one(tag => tag.tag === 'html').attributes.lang, language);
   assert.equal(source.byId('hero-download').attributes.href, '#download');
-  assert.equal(source.content(source.byId('hero-download')), chinese ? '下载 Serylane' : 'Download Serylane');
+  assert.equal(source.content(source.byId('hero-download')), chinese ? '下载正式版' : 'Download stable');
   assert.equal(source.byId('release-status').attributes.role, 'status');
   assert.equal(source.byId('download-progress').attributes.role, 'status');
   assert.equal(source.byId('download-progress').attributes['aria-live'], 'polite');

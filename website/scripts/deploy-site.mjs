@@ -51,6 +51,9 @@ async function currentMain() {
 export const STATIC_ASSETS = Object.freeze({
   ...Object.fromEntries([...contentRoutes].map(([route, { file }]) => [route, file])),
   '/site.js': 'site.js', '/language.js': 'language.js', '/theme.js': 'theme.js', '/styles.css': 'styles.css',
+  '/atlas.js': 'atlas.js', '/atlas.css': 'atlas.css',
+  ...Object.fromEntries(['fiber-day.webp', 'fiber-night.webp', 'atlas-orbit.webp', 'orbit-left.webp', 'orbit-right.webp',
+    'PlusJakartaSans.ttf', 'OFL.txt'].map(name => ['/assets/' + name, 'assets/' + name])),
   '/robots.txt': 'robots.txt', '/sitemap.xml': 'sitemap.xml',
   '/assets/serylane-mark.png': 'assets/serylane-mark.png', '/favicon.png': 'favicon.png',
 });

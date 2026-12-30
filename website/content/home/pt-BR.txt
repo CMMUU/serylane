@@ -1,40 +1,21 @@
 Serylane — Cliente proxy de código aberto com Mihomo
 Cliente proxy de desktop para Windows, macOS e Linux. Gerencie assinaturas, nós e regras de roteamento e consulte conexões e diagnósticos.
-13	CLIENTE PROXY DE DESKTOP DE CÓDIGO ABERTO
-14	Sua rede.
+14	Seu tráfego.
 15	Suas regras.
-16	Importe suas configurações e escolha suas rotas.
-17	Acompanhe as conexões.
-18	Com Mihomo, feito para seu desktop.
-19	Baixar o Serylane
-20	Ver no GitHub
-25	Suas configurações
-26	Seleção manual de nós
-27	Roteamento por regras
+16	Um proxy de código aberto para desktop baseado no Mihomo.
+17	Gerencie assinaturas, troque de nó e direcione o tráfego por domínio.
+19	Versão estável
+20	Versão prévia
+25	Apenas para atualizar uma instalação existente do Serylane.
 29	Desativado por padrão
-30	Diagrama conceitual, não é tráfego em tempo real
-32	01 / CONTROLE SUA REDE
-33	Você decide.
-34	Os detalhes
-35	ficam à vista.
-36	Descubra como usar
-38	GERENCIAR
-39	Entenda suas configurações.
-40	Veja o consumo, a validade e o status das atualizações das assinaturas.
-42	CONFIGURAR
-43	Defina os limites.
-44	Escolha as saídas. Ative o roteamento por domínio só quando precisar.
-46	OBSERVAR
-47	Confira cada etapa.
-48	Veja conexões, registros e resultados de diagnóstico.
-49	O roteamento por domínio vem desativado. Salvar e aplicar as configurações são etapas distintas.
-50	Tecnologia e licença
-51	Núcleo Mihomo
-54	02 / PARA SEU DESKTOP
-55	Escolha seu
-56	sistema.
-57	O pacote certo.
-58	Uma central de downloads.
+30	Dados de exemplo · sem tráfego real
+39	Gerencie assinaturas
+40	Consulte o consumo, a validade e as atualizações em um só lugar.
+43	Escolha um nó
+44	Compare a latência e altere a saída das novas conexões.
+47	Diagnostique a conexão
+48	Verifique as regras aplicadas e identifique onde a conexão falhou.
+55	Baixar Serylane
 59	Verificar seu download
 67	Chip da Apple (série M)
 73	A versão estável mais recente é conferida ao baixar. Se estiver indisponível, tente de novo.
@@ -42,9 +23,7 @@ Cliente proxy de desktop para Windows, macOS e Linux. Gerencie assinaturas, nós
 76	Cada link verifica a versão estável e a arquitetura na central de downloads. Os links funcionam sem JavaScript.
 77	Todas as versões e somas de verificação
 78	Histórico de alterações
-79	03 / ANTES DE COMEÇAR
-80	Perguntas
-81	frequentes.
+80	Perguntas frequentes
 82	Nós e assinaturas estão incluídos?
 83	Não. O Serylane é um cliente de desktop, não um serviço de proxy. Use a sua assinatura ou configuração local do Mihomo.
 84	O roteamento ou a integração com Codex começam automaticamente?
@@ -53,8 +32,6 @@ Cliente proxy de desktop para Windows, macOS e Linux. Gerencie assinaturas, nós
 87	O TUN funciona em todas as plataformas?
 88	No macOS, o TUN exige um instalador completo assinado com Developer ID e autenticado pela Apple. A v0.7.45 corrige registros antigos do serviço auxiliar. No Windows, o TUN é experimental e exige privilégios de administrador. No Linux, não foi implementado. Trocar de nó não retoma um fluxo interrompido.
 89	Limites por plataforma
-90	Claro.
-91	Sob seu controle.
 92	Navegação do rodapé
 96	GPL-3.0-only · Projeto independente de Mihomo, Clash e OpenAI.
 97	Use seus próprios nós ou assinatura.

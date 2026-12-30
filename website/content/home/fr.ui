@@ -2,7 +2,7 @@ Langue
 Aller au contenu
 Accueil de Serylane
 Navigation principale
-Fonctionnalités
+Fonctions
 Documentation
 Guide d’utilisation
 Routage par domaine
@@ -22,7 +22,7 @@ Mettre en pause
 Reprendre l’animation
 Animations réduites
 Vérification de la dernière version stable…
-Dernière version stable : {version}. La version est revérifiée au téléchargement.
+Dernière version stable : {version}
 La dernière version stable n’a pas pu être vérifiée. Réessayez la vérification ou cliquez sur un téléchargement. Aucune ancienne version ne sera substituée.
 Vérification du paquet {target} le plus récent dans le centre de téléchargement…
 Téléchargement : centre de téléchargement · {version} · {target}. Le navigateur utilise ses paramètres réseau actuels.

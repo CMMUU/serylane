@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { atlasDemo } from './atlas-demo.mjs';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -29,7 +30,6 @@ function legacy(html, page, locale, ui) {
   html = html.replace(/<html([^>]*)>/, (_, attributes) => '<html' + attributes + htmlData(locale, ui) + '>');
   html = html.replace(/"inLanguage":\["en","zh-CN"\]/g, '"inLanguage":' + json(locales.map(item => item.lang)));
   html = html.replace(/<div class="locale-switch"[^>]*>[\s\S]*?<\/div>/, '<!-- LANGUAGE -->');
-  html = html.replace(/(<nav id="main-nav"[^>]*>[\s\S]*?)(<\/nav>)/, '$1' + guideLink(locale, ui) + '$2');
   if (page === 'docs') html = html.replace(/(<p class="lead">[\s\S]*?<\/p>)/, '$1<p class="guide-entry">' + guideLink(locale, ui) + '</p>');
   return html;
 }
@@ -137,12 +137,12 @@ async function homeFor(locale, ui) {
     const url = new URL(href, origin);
     const page = url.origin === origin && href.startsWith('/') && contentRoutes.get(url.pathname)?.page;
     return page ? 'href="' + pathFor(page, locale) + url.hash + '"' : tag;
-  }).replace(/(<nav id="main-nav"[^>]*>[\s\S]*?)(<\/nav>)/, '$1' + guideLink(locale, ui) + '$2');
+  });
   return '<!doctype html>\n<html lang="' + locale.lang + '" data-theme="system" data-motion="running"' + htmlData(locale, ui) +
     '>\n<head>\n' + head('home', locale, title, description) + '\n</head>\n<body>' + body + '</body>\n</html>\n';
 }
 
-function docsHeader(locale, page, ui) {
+function sharedHeader(locale, page, ui) {
   const theme = enHomepage.match(/<div class="theme-buttons"[^>]*>[\s\S]*?<\/div>/)[0]
     .replace(/(aria-label|title)="([^"]+)"/g, (_, attr, value) => attr + '="' + esc(({ Appearance: ui.appearance, 'Dark mode': ui.dark, 'Light mode': ui.light, 'Follow system': ui.system })[value]) + '"');
   const root = pathFor('home', locale);
@@ -152,10 +152,13 @@ function docsHeader(locale, page, ui) {
     '<a class="brand" href="' + root + '" aria-label="' + esc(ui.home) + '"><img src="' + logo + '" width="32" height="32" alt=""><span>Serylane</span></a>',
     '<button class="menu-toggle" type="button" aria-label="' + esc(ui.open) + '" ' + navAttributes + '>' + icon('M4 6h16M4 12h16M4 18h16') + '</button>',
     '<nav id="main-nav" class="main-nav" aria-label="' + esc(ui.nav) + '"><a href="' + root + '#capabilities">' + esc(ui.capabilities) + '</a>',
+    guideLink(locale, ui, page === 'guide'),
     '<a href="' + pathFor('docs', locale) + '"' + (page === 'docs' ? ' aria-current="page"' : '') + '>' + esc(ui.docs) + '</a>',
-    guideLink(locale, ui, page === 'guide'), '<a href="' + git + '" target="_blank" rel="noopener noreferrer">' + esc(ui.source) + '</a>',
-    '<a class="button button-secondary nav-download" href="' + root + '#download">' + esc(ui.download) + '</a></nav>',
-    '<div class="header-controls"><!-- LANGUAGE -->' + theme + '</div>',
+    '<a href="' + git + '" target="_blank" rel="noopener noreferrer">GitHub' + icon('M5 19 19 5M6 5h13v13') + '</a>',
+    '<a class="button nav-download" href="' + root + '#download">' + esc(ui.download) + icon('M12 3v15m-5-5 5 5 5-5M5 21h14') + '</a></nav>',
+    '<div class="header-controls"><!-- LANGUAGE --><details class="appearance" data-appearance>',
+    '<summary aria-label="' + esc(ui.appearance) + '" title="' + esc(ui.appearance) + '">' +
+      icon('M4 3h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM12 17v4m-4 0h8') + '</summary>' + theme + '</details></div>',
     '</header>',
   ].join('\n');
 }
@@ -264,7 +267,7 @@ function articleFor(markdown, page, locale, ui) {
     '<!doctype html>', '<html lang="' + locale.lang + '" data-theme="system"' + htmlData(locale, ui) + '>', '<head>',
     head(page, locale, title.includes('Serylane') ? title : title + ' — Serylane', description),
     '</head>', '<body class="document-page">',
-    docsHeader(locale, page, ui), '<main id="main" class="document-main page-width">',
+    sharedHeader(locale, page, ui), '<main id="main" class="document-main page-width">',
     '<p class="breadcrumb"><a href="' + pathFor('home', locale) + '">Serylane</a> / ' +
       (page !== 'docs' ? '<a href="' + pathFor('docs', locale) + '">' + esc(ui.docs) + '</a> / ' : '') +
       '<span aria-current="page">' + esc(ui[page]) + '</span></p>',
@@ -302,9 +305,16 @@ export async function buildSite() {
   await rm(output, { recursive: true, force: true });
   await cp(source, output, { recursive: true, filter: filename => !filename.endsWith('/build-info.json') });
   await Promise.all([...contentRoutes].map(async ([route, { page, locale, file }]) => {
-    const html = bodies.get(route);
-    assert.equal(html.split('<!-- LANGUAGE -->').length, 2, route + ': one shared language picker');
+    let html = bodies.get(route);
     const ui = translations.get(locale.id);
+    // Keep historical document bodies, anchors and metadata, not divergent navigation.
+    html = html.replace(/<a class="skip-link"[\s\S]*?<\/header>/, () => sharedHeader(locale, page, ui));
+    if (page === 'home') {
+      assert.ok(html.includes('<div data-atlas-demo></div>'), route + ': missing product preview slot');
+      html = html.replace('<div data-atlas-demo></div>', () => atlasDemo(locale, logo, icon, esc))
+        .replace('</head>', '<link rel="stylesheet" href="/atlas.css">\n<script src="/atlas.js" defer></script>\n</head>');
+    }
+    assert.equal(html.split('<!-- LANGUAGE -->').length, 2, route + ': one shared language picker');
     const hydrated = nativeMobileNav(html, ui).replace('<!-- LANGUAGE -->', () => picker(page, locale, ui, idsByRoute))
       .replace('<script src="/site.js" defer></script>', '<script src="/site.js" defer></script>\n<script src="/language.js" defer></script>');
     const target = new URL(file, output);
