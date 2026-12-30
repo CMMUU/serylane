@@ -37,6 +37,12 @@ const open = async (rows = 5, theme = "light") => {
   await page.goto(base + "/tests/fixtures/theme-preview.html?presentation=1&platform=macos&subscriptionScenario=table&localYaml=1&atlasRows=" + rows + "&buttonFeedback=1&atlasTheme=" + theme);
   assert.equal(await page.locator("html").getAttribute("data-edition"), "atlas");
   await page.locator(".atlas-find").waitFor();
+  const brand = await page.locator(".brand-mark img").evaluate(async logo => {
+    await logo.decode();
+    const favicon = document.querySelector('link[rel="icon"]');
+    return [new URL(logo.src).pathname, new URL(favicon.href).pathname, logo.naturalWidth];
+  });
+  assert.deepEqual(brand, ["/assets/brand/app-icon-128.png", "/assets/brand/app-icon-128.png", 128]);
   await page.waitForFunction(() => document.getElementById("overview-profile")?.textContent?.includes("日常主线"));
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await page.locator("html").getAttribute("data-theme"), theme);

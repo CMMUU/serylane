@@ -17,7 +17,7 @@ ARCH = {"AMD64": "x86_64", "arm64": "aarch64", "ARM64": "aarch64"}.get(
     platform.machine(), platform.machine())
 OS = {"win32": "windows", "darwin": "macos", "linux": "linux"}[sys.platform]
 PREVIEW = "serylane-gpui-preview"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 STABLE = "serylane"
 
 

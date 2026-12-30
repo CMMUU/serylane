@@ -57,7 +57,7 @@ def cleanup_workspace(temp, original):
             if not os.path.lexists(root):
                 return
             require(not root.is_symlink() and os.path.samestat(root.stat(), original))
-            require(not any(os.path.ismount(root / v) for v in ("volume", "prior-volume")))
+            require(not any(os.path.ismount(root / v) for v in ("volume", "prior-volume", "prior-014/prior-volume")))
             print("macOS temporary directory still populated; cleanup retry", attempt + 1, flush=True)
 
 
@@ -350,7 +350,10 @@ def main(root):
         require(not data.is_symlink() and all(p.name == "install-language" for p in data.iterdir()))
     shutil.copytree(root / "seed", data, dirs_exist_ok=True)
     initial_seed = fingerprint(data)
-    for version, targets in (("0.1.2", previous_targets), ("0.1.3", prior_targets)):
+    for version, targets in (("0.1.2", previous_targets), ("0.1.3", prior_targets),
+                             (predecessor.LATEST, prior_targets)):
+        if version == predecessor.LATEST:
+            latest_tool = predecessor.install_latest(root, targets)
         for channel in ("preview", "stable"):
             target = targets[channel]
             other = targets["preview" if channel == "stable" else "stable"]
@@ -359,6 +362,7 @@ def main(root):
             invoke_installer([cli[0], "restore-" + channel, target], success=True)
             require(fingerprint(target) == before)
             print("PASS", version, "installed overlay upgrade and restore", channel, flush=True)
+    predecessor.restore_latest(latest_tool, prior_targets)
     predecessor.restore_prior(prior_tool, prior_targets, previous_root)
     require(fingerprint(data) == initial_seed)
     for binary in previews:

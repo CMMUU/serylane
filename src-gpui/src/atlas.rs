@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 pub const PRODUCT: &str = "Serylane Atlas";
 pub const WINDOW_TITLE: &str = "Serylane Atlas · Preview";
-const LOGO: &[u8] = include_bytes!("../assets/atlas/atlas.png");
+const LOGO: &[u8] = include_bytes!("../../src-tauri/icons/128x128@2x.png");
 
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     image::load_from_memory_with_format(LOGO, image::ImageFormat::Png)

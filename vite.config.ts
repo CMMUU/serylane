@@ -21,7 +21,6 @@ export default defineConfig(async () => ({
         return html
           .replace("<html ", '<html data-edition="atlas" ')
           .replace("<title>Serylane</title>", "<title>Serylane Atlas</title>")
-          .replace(/(?:\.\.\/\.\.\/|\/)assets\/brand\/app-icon-128\.png/, "/src-gpui/assets/atlas/atlas.png")
           .replace("</head>", '<link rel="stylesheet" href="/src/atlas-manager.css" />\n  </head>')
           .replace("</body>", '<script type="module" src="/src/atlas-manager.ts"></script>\n  </body>');
       },

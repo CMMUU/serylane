@@ -50,10 +50,10 @@ def build(root, profile="debug"):
             info = plistlib.loads(plist.read_bytes())
             resources = contents / "Resources"
             resources.mkdir(exist_ok=True)
-            shutil.copy2(ROOT / "src-gpui/assets/atlas/atlas.icns", resources)
-            info.update(CFBundleShortVersionString=VERSION, CFBundleVersion="5",
+            shutil.copy2(ROOT / "src-tauri/icons/icon.icns", resources / "Serylane.icns")
+            info.update(CFBundleShortVersionString=VERSION, CFBundleVersion="6",
                         CFBundleName="Serylane Atlas", CFBundleDisplayName="Serylane Atlas",
-                        CFBundleIconFile="atlas.icns")
+                        CFBundleIconFile="Serylane.icns")
             plist.write_bytes(plistlib.dumps(info))
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         probe(app, stable)

@@ -1,7 +1,7 @@
 # Serylane Atlas · 预览分支体验与性能
 
-Atlas 是 Serylane 的预览设计名。这一页描述 **GPUI Preview 0.1.4** 的体验与测量方式。请先阅读[安装、入口和回退说明](../scripts/direct/INSTALL.zh-CN.md)。
-对照基线是已经发布的 [GPUI Preview 0.1.3](https://github.com/CMMUU/serylane/tree/1e83366b33527ba55a89677379faaa38a7d2a830)。
+Atlas 是 Serylane 的预览设计名。这一页描述 **GPUI Preview 0.1.5** 的体验与测量方式。请先阅读[安装、入口和回退说明](../scripts/direct/INSTALL.zh-CN.md)。
+0.1.5 统一各端的 S 图标。下列动效与性能数据为 0.1.4 历史实测，非 0.1.5 重新测量。原对照基线是已经发布的 [GPUI Preview 0.1.3](https://github.com/CMMUU/serylane/tree/1e83366b33527ba55a89677379faaa38a7d2a830)。
 旧安装包不会因为源代码改动自动变成 Atlas。安装器身份、可执行文件名、数据目录、正式版、更新源、签名要求不变。
 
 ## 用哪个入口

@@ -61,15 +61,16 @@ def mac(work, image, tool, fixture):
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir()
     shutil.copy2(tool, contents / "MacOS" / TOOL)
-    shutil.copy2(ROOT / "src-gpui/assets/atlas/atlas.icns", contents / "Resources/icon.icns")
+    shutil.copy2(ROOT / "src-tauri/icons/icon.icns", contents / "Resources/Serylane.icns")
     (work / "overlay").rename(contents / "Resources/overlay")
     info = dict(CFBundleName="Serylane Installer", CFBundleIdentifier="com.cmmuu.serylane.preview.installer",
-                CFBundleExecutable=TOOL, CFBundleShortVersionString=VERSION, CFBundleVersion="5",
-                CFBundlePackageType="APPL", CFBundleIconFile="icon.icns")
+                CFBundleExecutable=TOOL, CFBundleShortVersionString=VERSION, CFBundleVersion="6",
+                CFBundlePackageType="APPL", CFBundleIconFile="Serylane.icns")
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     if fixture:
         run("codesign", "--force", "--sign", "-", app)
-        run("hdiutil", "create", "-format", "UDZO", "-srcfolder", app.parent, image)
+        import mac_image
+        mac_image.build(app, image)
     else:
         run("bash", HERE / "sign-overlay.sh", "installer", app, image)
     run("hdiutil", "verify", image)
@@ -81,6 +82,8 @@ def windows(work, exe, msi, config):
     shutil.copytree(HERE / "native", crate, ignore=shutil.ignore_patterns("target"))
     (work / "src-tauri").mkdir()
     shutil.copy2(config, work / "src-tauri/tauri.conf.json")
+    (work / "src-tauri/icons").mkdir()
+    shutil.copy2(ROOT / "src-tauri/icons/icon.ico", work / "src-tauri/icons/icon.ico")
     lines = ["pub(super) fn unpack()->super::Result<Option<tempfile::TempDir>> {",
              "let t=tempfile::tempdir()?;"]
     overlay = work / "overlay"
@@ -99,10 +102,12 @@ def windows(work, exe, msi, config):
       <Package Name="Serylane Preview Installer {VERSION}" Manufacturer="CMMUU"
         Version="{VERSION}" UpgradeCode="03A8135D-1823-4591-827C-9C3A4A79CF61" Scope="perUser">
         <MediaTemplate EmbedCab="yes"/>
+        <Icon Id="Serylane.ico" SourceFile="src-tauri/icons/icon.ico"/>
+        <Property Id="ARPPRODUCTICON" Value="Serylane.ico"/>
         <StandardDirectory Id="LocalAppDataFolder"><Directory Id="INSTALLDIR" Name="SerylaneInstaller-{VERSION}">
           <Component Id="Wizard" Guid="{uuid.uuid5(uuid.NAMESPACE_URL, exe.name)}">
             <File Id="WizardExe" Source="{exe.name}" />
-            <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Serylane Preview Installer {VERSION}" Target="[#WizardExe]" />
+            <Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Serylane Preview Installer {VERSION}" Target="[#WizardExe]" Icon="Serylane.ico" IconIndex="0" />
             <RemoveFolder Id="RemoveDir" On="uninstall"/>
             <RegistryValue Root="HKCU" Key="Software\\CMMUU\\PreviewInstaller\\{VERSION}" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
           </Component>
@@ -124,7 +129,8 @@ def linux(work, image, deb, rpm, tool):
     desktop.write_text(f"[Desktop Entry]\nType=Application\nName=Serylane Preview Installer {VERSION}\n"
                        f"Exec=AppRun\nIcon={pkg}\nCategories=Utility;\nTerminal=false\n")
     icon = app / (pkg+".png")
-    shutil.copy2(ROOT / "src-gpui/assets/atlas/atlas.png", icon)
+    shutil.copy2(ROOT / "src-tauri/icons/128x128@2x.png", icon)
+    shutil.copy2(icon, app / ".DirIcon")
     base = app / "overlay/stable/Serylane.AppImage"
     offset = int(subprocess.check_output([base, "--appimage-offset"], timeout=20))
     require(0 < offset < base.stat().st_size)

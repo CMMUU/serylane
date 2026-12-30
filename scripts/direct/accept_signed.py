@@ -14,6 +14,7 @@ from release_set import check
 from distribute import NAME, INSTALLER, previous
 import native_ci as ci
 import predecessor
+import mac_image
 from install import OS, ROOT, backup_path, fingerprint, require, target_payload
 from native_gate import invoke_installer, negative_cases
 
@@ -26,6 +27,7 @@ def verify(path):
 def check_apple(app, stable):
     if OS != "macos":
         return
+    mac_image.check_bundle(app)
     if stable:
         subprocess.run(["bash", "scripts/verify-macos-identity.sh", app], check=True)
         subprocess.run(["xcrun", "stapler", "validate", app], check=True)
@@ -43,7 +45,9 @@ def extract(root):
         archive.extractall(root, filter="data")
     files = [packages / name(OS, ci.ARCH, ext) for ext in FORMATS[OS]]
     if OS == "windows":
+        from windows_icon import check_windows_icon
         exe, msi = files
+        check_windows_icon(exe)
         target = root / "image"
         run("msiexec.exe", "/a", msi, "/qn", f"TARGETDIR={target}")
         installed, = target.rglob("*.exe")
@@ -57,6 +61,7 @@ def extract(root):
         volume.mkdir()
         run("hdiutil", "attach", image, "-readonly", "-nobrowse", "-mountpoint", volume)
         try:
+            mac_image.check_volume(volume)
             app = root / "Serylane Installer.app"
             run("ditto", volume / app.name, app)
         finally:
@@ -69,15 +74,24 @@ def extract(root):
         image.chmod(0o755)
         run(image, "--appimage-extract", cwd=root, stdout=subprocess.DEVNULL)
         wizard = root / "squashfs-root/AppRun"
+        brand = (ROOT / "src-tauri/icons/128x128@2x.png").read_bytes()
+        require((wizard.parent / ".DirIcon").read_bytes() == brand)
+        require((wizard.parent / "serylane-preview-installer.png").read_bytes() == brand)
         run("dpkg-deb", "-x", deb, root / "deb")
         (root / "rpm").mkdir()
         run("bash", "-o", "pipefail", "-c", 'rpm2cpio "$1" | cpio -id --quiet', "extract", rpm, cwd=root/"rpm")
         for fmt in ("deb", "rpm"):
             installed, = (root / fmt / "opt").glob("*/AppRun")
             require(fingerprint(installed.parent) == fingerprint(wizard.parent))
+            require((root / fmt / "usr/share/pixmaps/serylane-preview-installer.png").read_bytes() == brand)
     for channel in ("stable", "preview"):
         package = root / NAME / channel
         verify(package / "direct.json")
+        if OS == "windows":
+            check_windows_icon(package / target_payload(channel == "stable"), tauri=channel == "stable")
+            if channel == "stable":
+                dashboard, = package.glob("serylane-dashboard-*.exe")
+                check_windows_icon(dashboard)
         if OS == "macos":
             exe = package / INSTALLER
             subprocess.run(["codesign", "--verify", "--strict", "-R",
@@ -272,7 +286,11 @@ def main(root):
     exercise(package, old, True, previews[-1], data, wizard)
     exercise(package, a, True, b, data, wizard, True)
     exercise(package, host, True, local, data, wizard, True)
+    latest_tool = predecessor.install_latest(root, installed)
+    exercise(package, local, False, host, data, wizard, True)
+    exercise(package, host, True, local, data, wizard, True)
     saved = fingerprint(data)
+    predecessor.restore_latest(latest_tool, installed)
     predecessor.restore_prior(previous_wizard, installed, prior)
     require(fingerprint(data) == saved)
     print("PASS signed distribution", NAME, os.environ["QA_INSTALLER"], os.environ["GITHUB_SHA"])

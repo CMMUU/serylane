@@ -15,11 +15,13 @@ def build_installer(tool, package):
     source = ROOT / "scripts/direct/native"
     crate = tool / "scripts/direct/native"
     crate.mkdir(parents=True)
-    for filename in ["Cargo.toml", "Cargo.lock"]:
+    for filename in ["Cargo.toml", "Cargo.lock", "build.rs", "installer.rc"]:
         shutil.copy2(source / filename, crate)
     shutil.copytree(source / "src", crate / "src")
     env = os.environ.copy()
     if OS == "windows":
+        (tool / "src-tauri/icons").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "src-tauri/icons/icon.ico", tool / "src-tauri/icons/icon.ico")
         env["RUSTFLAGS"] = "-C target-feature=+crt-static"
     subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", tool / "target"],
                    cwd=crate, env=env, check=True)

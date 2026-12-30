@@ -13,6 +13,55 @@ import distribute as dist
 
 
 class ReleaseGate(unittest.TestCase):
+    def test_macos_bundle_uses_desktop_icon(self):
+        import plistlib
+        from mac_image import ICON, check_bundle
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Serylane Installer.app"
+            assets = app / "Contents/Resources"
+            assets.mkdir(parents=True)
+            plist = app / "Contents/Info.plist"
+            icon = assets / "Serylane.icns"
+            icon.write_bytes(ICON.read_bytes())
+            for name in ("Serylane.icns", "Serylane"):
+                plist.write_bytes(plistlib.dumps(dict(CFBundleIconFile=name)))
+                check_bundle(app)
+            icon.write_bytes(b"obsolete")
+            with self.assertRaises(ValueError):
+                check_bundle(app)
+
+    def test_windows_icon_all_sizes_checked(self):
+        import struct
+        from windows_icon import ICON, check_frames
+        raw = ICON.read_bytes()
+        group = bytearray(raw[:6])
+        frames = {}
+        for i in range(struct.unpack_from("<H", raw, 4)[0]):
+            entry = 6 + 16 * i
+            n, start = struct.unpack_from("<II", raw, entry + 8)
+            frames[3, i+1] = raw[start:start+n]
+            group += raw[entry:entry+12] + struct.pack("<H", i+1)
+        frames[14, 1] = bytes(group)
+        check_frames(lambda kind, key: frames[kind, key])
+        frames[3, 1] = b"obsolete"
+        with self.assertRaises(ValueError):
+            check_frames(lambda kind, key: frames[kind, key])
+
+    def test_preview_and_desktop_share_brand(self):
+        root = gate.ROOT
+        icon = root / "src-tauri/icons"
+        self.assertEqual((root / "assets/brand/app-icon-128.png").read_bytes(),
+                         (icon / "128x128.png").read_bytes())
+        for suffix in ("ico", "icns", "png", "svg"):
+            self.assertFalse((root / "src-gpui/assets/atlas" / ("atlas." + suffix)).exists())
+        for rc in (root / "src-gpui/atlas.rc", root / "scripts/direct/native/installer.rc"):
+            resource = rc.read_text().strip().split('"')[1]
+            self.assertTrue((rc.parent / resource).samefile(icon / "icon.ico"))
+        self.assertIn('include_bytes!("../../src-tauri/icons/128x128@2x.png")',
+                      (root / "src-gpui/src/atlas.rs").read_text(encoding="utf-8"))
+        self.assertIn('assets/brand/app-icon-128.png',
+                      (root / "src/atlas-manager.ts").read_text(encoding="utf-8"))
+
     def test_only_macos_late_entry_cleanup_is_retried(self):
         ci = gate.ci
         with tempfile.TemporaryDirectory() as parent, patch.dict(ci.os.environ, RUNNER_TEMP=parent), \
@@ -74,10 +123,10 @@ class ReleaseGate(unittest.TestCase):
     def test_native_version_and_historical_coverage(self):
         import predecessor as prior
         import formats
-        self.assertEqual(formats.VERSION, "0.1.4")
-        self.assertEqual(formats.TAG, "gpui-preview-0.1.4")
+        self.assertEqual(formats.VERSION, "0.1.5")
+        self.assertEqual(formats.TAG, "gpui-preview-0.1.5")
         target = Path("original.app")
-        self.assertEqual(gate.ci.tx.workspace(target).name, ".original.app.gpui-014")
+        self.assertEqual(gate.ci.tx.workspace(target).name, ".original.app.gpui-015")
         self.assertEqual(prior.legacy_backup(target).parent.name, ".original.app.gpui-013")
         # Previous packages have different formats, not the 0.1.2 ZIP.
         fingerprints = set()
@@ -89,20 +138,25 @@ class ReleaseGate(unittest.TestCase):
                     size, digest = prior.installed_fingerprint(channel, os_name, arch)
                     self.assertGreater(size, 0)
                     fingerprints.add(digest)
-        self.assertEqual(len(fingerprints), 12)
+                    latest = prior.installed_fingerprint(channel, os_name, arch, prior.LATEST)
+                    self.assertGreater(latest[0], 0)
+                    fingerprints.add(latest[1])
+        self.assertEqual(len(fingerprints), 24)
+        self.assertEqual(prior.legacy_backup(target, prior.LATEST).parent.name, ".original.app.gpui-014")
 
     def test_history_rejects_repeated_and_current_payloads(self):
         import predecessor as prior
         for channel in prior.CHANNELS:
             installed = prior.installed_fingerprint(channel)
             manifest = dict(old=[[1, "original"]], new=[2, "current"])
+            latest = prior.installed_fingerprint(channel, version=prior.LATEST)
             older = [3, "0.1.2"]
             prior.append_history(manifest, channel, older)
-            self.assertEqual(manifest["old"], [[1, "original"], older, installed])
-            for bad in [older, installed, manifest["new"], [4, "another"]]:
+            self.assertEqual(manifest["old"], [[1, "original"], older, installed, latest])
+            for bad in [older, installed, latest, manifest["new"], [4, "another"]]:
                 with self.assertRaises(ValueError):
                     prior.append_history(manifest, channel, bad)
-                self.assertEqual(len(manifest["old"]), 3)
+                self.assertEqual(len(manifest["old"]), 4)
             with self.assertRaises(ValueError):
                 prior.append_history(dict(old=[], new=installed), channel, older)
 
@@ -116,15 +170,17 @@ class ReleaseGate(unittest.TestCase):
                         originals = [[1, "host-NSIS"], [2, "host-MSI"]] if system == "windows" else [[1, "host"]]
                         if channel == "preview":
                             originals = [[1, "0.1.0"], [2, "0.1.1"]]
-                        history = [*originals, [3, "0.1.2"], pins]
-                        current = [4, "0.1.4"]
+                        latest = prior.installed_fingerprint(channel, system, arch, prior.LATEST)
+                        history = [*originals, [3, "0.1.2"], pins, latest]
+                        current = [4, "0.1.5"]
                         args = channel, system, arch
                         prior.check_distribution_history(dict(old=history, new=current), *args)
                         other = "aarch64" if arch == "x86_64" else "x86_64"
-                        wrong = prior.installed_fingerprint(channel, system, other)
+                        wrong = prior.installed_fingerprint(channel, system, other, prior.LATEST)
                         for bad in (history[1:], history[:-1], [current, *history],
                                     [*originals, [9, originals[0][1]], pins],
-                                    [*history[:-1], wrong], [*originals, current, pins]):
+                                    [*history[:-1], wrong], [*history[:-2], latest, pins],
+                                    [*originals, current, pins, latest]):
                             with self.assertRaises(ValueError):
                                 prior.check_distribution_history(dict(old=bad, new=current), *args)
 

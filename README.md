@@ -1,6 +1,6 @@
 # Serylane <img src="assets/brand/app-icon-128.png" width="48" height="48" align="left" hspace="12" alt="">
 
-**GPUI Preview 0.1.4 · [Serylane Atlas](src-gpui/ATLAS.md)** — an animated orbital dashboard, live traffic and verified controls. [Installation and rollback](scripts/direct/INSTALL.zh-CN.md) · [Build and verification](scripts/direct/README.md). Preview installers are distributed separately; this branch does not update the stable release.
+**GPUI Preview 0.1.5 · [Serylane Atlas](src-gpui/ATLAS.md)** — unified S icons for installers, the desktop app and navigation. [Installation and rollback](scripts/direct/INSTALL.zh-CN.md) · [Build and verification](scripts/direct/README.md). Preview installers are distributed separately; this branch does not update the stable release.
 
 **Open-source Mihomo desktop proxy client for Windows, macOS, and Linux.**
 

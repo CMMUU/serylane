@@ -14,7 +14,7 @@ NAME = "Serylane GPUI Preview"
 BINARY = "serylane-gpui-preview" + (".exe" if sys.platform == "win32" else "")
 IDENTIFIER = "com.cmmuu.serylane.gpui.preview"
 OUT = Path("target/preview")
-ARCHIVE = OUT / f"{Path(BINARY).stem}-0.1.4-{sys.platform}-{platform.machine()}.zip"
+ARCHIVE = OUT / f"{Path(BINARY).stem}-0.1.5-{sys.platform}-{platform.machine()}.zip"
 
 
 def package():
@@ -28,12 +28,12 @@ def package():
             executable.parent.mkdir(parents=True)
             resources = app / "Contents/Resources"
             resources.mkdir()
-            shutil.copy2(Path("assets/atlas/atlas.icns"), resources)
+            shutil.copy2(Path("../src-tauri/icons/icon.icns"), resources / "Serylane.icns")
             info = dict(CFBundleName="Serylane Atlas", CFBundleDisplayName="Serylane Atlas",
-                        CFBundleIconFile="atlas.icns",
+                        CFBundleIconFile="Serylane.icns",
                         CFBundleIdentifier=IDENTIFIER, CFBundleExecutable=BINARY,
-                        CFBundlePackageType="APPL", CFBundleShortVersionString="0.1.4",
-                        CFBundleVersion="5", NSHighResolutionCapable=True)
+                        CFBundlePackageType="APPL", CFBundleShortVersionString="0.1.5",
+                        CFBundleVersion="6", NSHighResolutionCapable=True)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
         shutil.copy2(Path("target/release") / BINARY, executable)
         if sys.platform == "darwin":

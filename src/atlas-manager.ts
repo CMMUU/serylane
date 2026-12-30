@@ -1,7 +1,7 @@
 /** Preview-only jump palette. It invokes existing visible navigation buttons, never backend commands. */
 import { icon } from "./ui";
 import { message, setMessage } from "./i18n";
-import mark from "../src-gpui/assets/atlas/atlas.png";
+import mark from "../assets/brand/app-icon-128.png";
 
 const magnifier = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="M15.5 15.5 21 21"/></svg>';
 

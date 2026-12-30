@@ -1,6 +1,6 @@
 # Serylane GPUI Preview
 
-**Serylane Atlas · Preview 0.1.4**。[安装与逐级回退](../scripts/direct/INSTALL.zh-CN.md) · [使用与性能记录](ATLAS.md) · [构建与验收](../scripts/direct/README.md)。独立库和连接宿主是两个不同的入口。
+**Serylane Atlas · Preview 0.1.5**。[安装与逐级回退](../scripts/direct/INSTALL.zh-CN.md) · [使用与性能记录](ATLAS.md) · [构建与验收](../scripts/direct/README.md)。独立库和连接宿主是两个不同的入口。
 
 ## 历史样例（不是 Atlas 实际入口）
 

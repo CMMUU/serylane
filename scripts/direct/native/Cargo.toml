@@ -1,6 +1,6 @@
 [package]
 name = "serylane-install"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 publish = false
 license = "GPL-3.0-only"
@@ -16,3 +16,6 @@ libc = "0.2"
 
 [profile.release]
 strip = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "=3.0.12"

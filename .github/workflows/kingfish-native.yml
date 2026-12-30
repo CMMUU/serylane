@@ -1,4 +1,4 @@
-name: Preview 0.1.4 isolated installers
+name: Preview 0.1.5 isolated installers
 on:
   push:
     branches: [dev/preview-native-formats]
@@ -100,7 +100,7 @@ jobs:
 
   distribution:
     needs: native
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'f65f4a16a2deaa77858db1daef05eacec829b949'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
     strategy:
       fail-fast: false
       matrix:
@@ -178,13 +178,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: overlay-${{ matrix.os }}-${{ github.sha }}
-          path: serylane-gpui-preview-0.1.4-*.tar
+          path: serylane-gpui-preview-0.1.5-*.tar
           if-no-files-found: error
           retention-days: 3
 
   sign:
     needs: distribution
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'f65f4a16a2deaa77858db1daef05eacec829b949'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -201,12 +201,12 @@ jobs:
           mkdir staging packages
           test "$(find incoming -type f | wc -l)" -eq 6
           for suffix in {macos,linux,windows}-{x86_64,aarch64}; do
-            name="serylane-gpui-preview-0.1.4-$suffix"
+            name="serylane-gpui-preview-0.1.5-$suffix"
             tar xf "incoming/$name.tar" -C staging --no-same-owner
             test -z "$(find staging -type l -print -quit)"
             for ch in stable preview; do
               file="staging/$name/$ch/direct.json"
-              jq -e --arg id "$suffix" --arg ch "$ch" '(.identity[0]+"-"+.identity[1] == $id) and (.identity[2:] == [$ch,"0.1.4"])' "$file"
+              jq -e --arg id "$suffix" --arg ch "$ch" '(.identity[0]+"-"+.identity[1] == $id) and (.identity[2:] == [$ch,"0.1.5"])' "$file"
               test ! -e "$file.sig"
             done
             cp LICENSE scripts/direct/INSTALL.zh-CN.md "staging/$name/"
@@ -239,7 +239,7 @@ jobs:
 
   package:
     needs: sign
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'f65f4a16a2deaa77858db1daef05eacec829b949'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
     strategy:
       fail-fast: false
       matrix:
@@ -312,7 +312,7 @@ jobs:
 
   catalog:
     needs: package
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'f65f4a16a2deaa77858db1daef05eacec829b949'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -345,7 +345,7 @@ jobs:
 
   acceptance:
     needs: catalog
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'f65f4a16a2deaa77858db1daef05eacec829b949'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
     strategy:
       fail-fast: false
       matrix:

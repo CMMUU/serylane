@@ -6888,7 +6888,7 @@ dependencies = [
 
 [[package]]
 name = "serylane-gpui-preview"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-channel",
  "dirs 6.0.0",

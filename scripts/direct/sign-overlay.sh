@@ -31,7 +31,7 @@ if [[ $1 == installer ]]; then
   app=$2
   image=$3
   sign_binary "$app"
-  hdiutil create -format UDZO -srcfolder "$(dirname "$app")" "$image"
+  python "$(dirname "$0")/mac_image.py" "$app" "$image"
   codesign --force --keychain "$chain" --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$image"
   codesign --verify --strict "$image"
   printf '%s' "$APPLE_API_KEY_P8" > "$work/notary.p8"

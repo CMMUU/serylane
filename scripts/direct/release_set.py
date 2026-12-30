@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from formats import ARCHES, FORMATS, TAG, VERSION, ROOT, name, require, run, verify
 
-PUBLIC = "https://pub-91f47556ac754a98baf5e7d5415a01c9.r2.dev"
+PUBLIC = "https://dl.cmmuu.com/serylane/preview"
 CONFIG = ROOT / "src-tauri/tauri.conf.json"
 
 

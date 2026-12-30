@@ -304,40 +304,42 @@ fn sidecar(root: &Path, dir: &Path, tmp: &Path, digest: &str) -> Result<()> {
     }
     matches(&dst)
 }
-fn upgrade_workspace(parent: &Path, name: &str) -> Result<(std::path::PathBuf, Option<File>)> {
-    // A 0.1.3 install may already have its own backup. Never reuse that
-    // slot. Honor an existing old installer lock during stacked upgrades.
-    let prior = parent.join(format!(".{name}.gpui-013"));
-    let prior_lock = regular(&prior)?.map(|_| lock(&prior)).transpose()?;
+fn upgrade_workspace(parent: &Path, name: &str) -> Result<(std::path::PathBuf, Vec<File>)> {
+    // Keep old restore slots intact. Acquire existing locks in version order.
+    let mut guards = Vec::new();
+    for suffix in ["013", "014"] {
+        let prior = parent.join(format!(".{name}.gpui-{suffix}"));
+        if regular(&prior)?.is_some() {
+            guards.push(lock(&prior)?);
+        }
+    }
     let suffix = env!("CARGO_PKG_VERSION").replace('.', "");
-    let work = parent.join(format!(".{name}.gpui-{suffix}"));
-    Ok((work, prior_lock))
+    Ok((parent.join(format!(".{name}.gpui-{suffix}")), guards))
 }
 
 #[test]
-fn upgrade_preserves_the_prior_restore_slot_and_honors_its_lock() {
+fn upgrade_preserves_prior_restore_slots_and_honors_their_locks() {
     let dir = tempfile::tempdir().unwrap();
     let name = "Serylane";
-    let prior = dir.path().join(".Serylane.gpui-013");
-    let (work, handle) = upgrade_workspace(dir.path(), name).unwrap();
-    assert!(handle.is_none() && !prior.exists());
-    assert_eq!(work, dir.path().join(".Serylane.gpui-014"));
-
-    let owner = lock(&prior).unwrap();
-    let backup = prior.join("previous");
-    fs::write(&backup, b"prior program").unwrap();
-    assert!(upgrade_workspace(dir.path(), name).is_err());
-    assert!(!work.exists());
-    drop(owner);
-
-    let (new, guard) = upgrade_workspace(dir.path(), name).unwrap();
-    assert!(guard.is_some());
+    let priors = ["013", "014"].map(|v| dir.path().join(format!(".Serylane.gpui-{v}")));
+    let (work, handles) = upgrade_workspace(dir.path(), name).unwrap();
+    assert!(handles.is_empty() && priors.iter().all(|p| !p.exists()));
+    assert_eq!(work, dir.path().join(".Serylane.gpui-015"));
+    for prior in &priors {
+        let _owner = lock(prior).unwrap();
+        fs::write(prior.join("previous"), b"prior program").unwrap();
+        assert!(upgrade_workspace(dir.path(), name).is_err());
+        assert!(!work.exists());
+    }
+    let (new, guards) = upgrade_workspace(dir.path(), name).unwrap();
     let _current = lock(&new).unwrap();
     fs::write(new.join("previous"), b"new backup").unwrap();
-    assert!(lock(&prior).is_err());
-    assert_eq!(fs::read(&backup).unwrap(), b"prior program");
-    drop(guard);
-    assert!(lock(&prior).is_ok());
+    for prior in &priors {
+        assert!(lock(prior).is_err());
+        assert_eq!(fs::read(prior.join("previous")).unwrap(), b"prior program");
+    }
+    drop(guards);
+    assert!(priors.iter().all(|p| lock(p).is_ok()));
 }
 
 fn install() -> Result<&'static str> {

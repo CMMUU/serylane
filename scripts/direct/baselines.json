@@ -83,6 +83,90 @@
     },
     "size": 47626752
   },
+  "Serylane-Preview-0.1.4-linux-arm64.deb": {
+    "digest": "sha256:653a3266e06a822cbe17da2199cd050ec771a2a10d646900524f8742c243e404",
+    "installed": {
+      "preview": [
+        50893896,
+        "aec48ab709df60f598a6648ef0fab54d14d8561e3b7aae365d55a9828c759409"
+      ],
+      "stable": [
+        133069320,
+        "ce2506ace5e4cf979e252c5f153d5506848298282c0244c691c22523f33319b6"
+      ]
+    },
+    "size": 144117146
+  },
+  "Serylane-Preview-0.1.4-linux-x64.deb": {
+    "digest": "sha256:d7ea9dc7d6bc0fae8655ede2d8a10cb523c079a1f6b07c4f2e855040b80a7b39",
+    "installed": {
+      "preview": [
+        58710744,
+        "cb13751e5f254c443a1353a0c6c4fba2e67c7b8cee3c72cf588632da6ef2e750"
+      ],
+      "stable": [
+        136378872,
+        "579377c23e94d7ea75c7d8ca4d8aad493374532afd753bf2199fe0fd207eb9f8"
+      ]
+    },
+    "size": 148558766
+  },
+  "Serylane-Preview-0.1.4-macos-arm64.dmg": {
+    "digest": "sha256:814c1873b07a582482113caa17252ee47c98dcbcb5b89dc91c257848a8bc57a0",
+    "installed": {
+      "preview": [
+        26331670,
+        "734944bd5bbf236548e53fd40ee09214a9617df2226cfdb2a6ab0b3d305c7948"
+      ],
+      "stable": [
+        112309589,
+        "e7f7578d6637ca0d1cc32c8d38bb8d3452a88054206fe385925156fd089a36f4"
+      ]
+    },
+    "size": 57995292
+  },
+  "Serylane-Preview-0.1.4-macos-x64.dmg": {
+    "digest": "sha256:298ff435d57c19905b663c5b6235d38865f9f9a719a6c8a8546ceebd41b23cf1",
+    "installed": {
+      "preview": [
+        27109078,
+        "1d97d5d932c562c35b5dda261ee7b29de1f52c148cfbd10477fe6563893896ad"
+      ],
+      "stable": [
+        118437973,
+        "1eaab37152cecdbe3951062f278f77ec5872701755524cefdf2dfd14fa612230"
+      ]
+    },
+    "size": 62288963
+  },
+  "Serylane-Preview-0.1.4-windows-arm64.exe": {
+    "digest": "sha256:e65c1fa2475d4dd1d5fe61233308eff87cffdb6b633590c6069703f658fb5331",
+    "installed": {
+      "preview": [
+        18306560,
+        "341c387e472c7388b052daa4db7da1d8d59db1b7d5982da98dad6fba0ad65c10"
+      ],
+      "stable": [
+        25435648,
+        "8314fa79501746d99ab24c8362ce87007fc0383020eec7d802ee4222ba9c0af9"
+      ]
+    },
+    "size": 44422656
+  },
+  "Serylane-Preview-0.1.4-windows-x64.exe": {
+    "digest": "sha256:cacef4fee55fc93a318a3893493ff3958d6590d68161de916a404004c207c279",
+    "installed": {
+      "preview": [
+        21519872,
+        "375f4c555cbe9bc7c8183ba59d3f53de13749c1bab25e2395ba248356239f271"
+      ],
+      "stable": [
+        29191168,
+        "a7d0493347015db30b9531eb7aa29d291aa055de46fe3b3881b6a3dcd7550321"
+      ]
+    },
+    "size": 51481600
+  },
   "Serylane_0.7.54_aarch64.AppImage": {
     "digest": "sha256:ed8501290d8423916c0047d52f37d119a319efe82be3aa48d0e3cfc8fabd3d35",
     "size": 100256264

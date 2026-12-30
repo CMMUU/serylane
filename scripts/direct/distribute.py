@@ -18,7 +18,7 @@ EXT = ".exe" if OS == "windows" else ""
 INSTALLER = "Serylane-Install" + EXT
 DASH = ROOT / "src-gpui/target/release" / (PREVIEW + EXT)
 OUT = ROOT / "overlay"
-WORK = Path(os.environ.get("RUNNER_TEMP", ".")) / "origin-014"
+WORK = Path(os.environ.get("RUNNER_TEMP", ".")) / "origin-015"
 NAME = f"serylane-gpui-preview-{VERSION}-{OS}-{ARCH}"
 
 

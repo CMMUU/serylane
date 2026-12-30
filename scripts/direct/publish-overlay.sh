@@ -5,7 +5,7 @@ set -euo pipefail
 [[ "$GITHUB_REF" == refs/heads/dev/preview-native-formats && "$GITHUB_ACTOR" == CMMUU ]]
 [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
 api="repos/$GITHUB_REPOSITORY"
-tag=gpui-preview-0.1.4
+tag=gpui-preview-0.1.5
 stable_baseline() {
   gh api "$api/releases/latest" > "$RUNNER_TEMP/stable.json"
   jq -e '.id == 466096829 and .tag_name == "v0.7.54" and (.assets|length) == 50' "$RUNNER_TEMP/stable.json"
@@ -33,7 +33,7 @@ if grep -Fxq "$tag" "$RUNNER_TEMP/releases"; then exit 1; fi
 gh api --method POST "$api/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
 [[ "$(gh api "$api/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
 id=$(gh api --method POST "$api/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
-  -f name="Serylane GPUI Preview 0.1.4" -F body=@scripts/direct/INSTALL.zh-CN.md \
+  -f name="Serylane GPUI Preview 0.1.5" -F body=@scripts/direct/INSTALL.zh-CN.md \
   -F draft=true -F prerelease=true -f make_latest=false --jq .id)
 for file in packages/*; do
   gh api --method POST "https://uploads.github.com/$api/releases/$id/assets?name=${file##*/}" \
