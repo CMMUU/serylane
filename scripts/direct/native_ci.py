@@ -233,6 +233,16 @@ def preview_busy(package, cli, target):
     print("PASS preview process busy rejection", flush=True)
 
 
+@contextmanager
+def interrupted_install(target, backup):
+    # Older overlays share the target and workspace. A nonempty .app cannot
+    # replace the previous pass's parked bundle. Keep each gap on this volume.
+    with tempfile.TemporaryDirectory(dir=backup.parent, prefix="first-install-") as tmp:
+        parked = Path(tmp) / target.name
+        tx.replace(target, parked)
+        yield parked
+
+
 def upgrade(root, package, target, stable, other, data):
     channel = "stable" if stable else "preview"
     package = package / channel
@@ -259,9 +269,10 @@ def upgrade(root, package, target, stable, other, data):
     require(invoke_installer(cli, success=True).stdout.strip() == b"installed")
     require(fingerprint(backup) == before and fingerprint(target) == manifest["new"])
     # Recreate the interruption gap while retaining the authentic original.
-    tx.replace(target, backup.with_name("first-install"))
-    for expected in (b"installed", b"already installed"):
-        require(invoke_installer(cli, success=True).stdout.strip() == expected)
+    with interrupted_install(target, backup) as parked:
+        for expected in (b"installed", b"already installed"):
+            require(invoke_installer(cli, success=True).stdout.strip() == expected)
+        require(fingerprint(parked) == manifest["new"])
     require(fingerprint(target) == manifest["new"] and fingerprint(backup) == before)
     require(fingerprint(other) == untouched and fingerprint(data) == saved)
     print("PASS", channel, target.parent.name, "rollback, interrupted rename, install, repeat, coexistence", flush=True)

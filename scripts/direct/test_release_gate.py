@@ -13,6 +13,30 @@ import distribute as dist
 
 
 class ReleaseGate(unittest.TestCase):
+    def test_interruption_repeated_for_two_prior_installers(self):
+        from native_ci import interrupted_install
+        for name in ("Serylane.app", "serylane.exe"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / name
+                backup = Path(tmp) / "workspace" / "backup"
+                backup.parent.mkdir()
+                backup.write_bytes(b"original")
+                for version in (b"013", b"014"):
+                    if target.suffix == ".app":
+                        target.mkdir(exist_ok=True)
+                        payload = target / "binary"
+                    else:
+                        payload = target
+                    payload.write_bytes(version)
+                    with interrupted_install(target, backup) as parked:
+                        self.assertFalse(target.exists())
+                        self.assertEqual((parked / payload.relative_to(target)).read_bytes(), version)
+                        payload.parent.mkdir(exist_ok=True)
+                        payload.write_bytes(b"installed")
+                    self.assertFalse(parked.parent.exists())
+                    self.assertEqual(payload.read_bytes(), b"installed")
+                    self.assertEqual(backup.read_bytes(), b"original")
+
     def test_macos_bundle_uses_desktop_icon(self):
         import plistlib
         from mac_image import ICON, check_bundle
