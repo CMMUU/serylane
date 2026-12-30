@@ -8,6 +8,9 @@ fn dialog(kind: &str, message: &str) -> Command {
         "pick" => {
             "POSIX path of (choose file with prompt msg of type {\"com.apple.application-bundle\"})"
         }
+        "retry" => {
+            "display dialog msg buttons {\"取消\", \"重新检查\"} default button 2 cancel button 1 with title \"Serylane\""
+        }
         "confirm" => {
             "display dialog msg buttons {\"取消\", \"继续\"} default button 1 cancel button 1 with title \"Serylane\""
         }
@@ -112,7 +115,7 @@ fn confirm_target(
         concat!("备份原程序并覆盖为预览版 ", env!("CARGO_PKG_VERSION"))
     };
     let text = format!(
-        "{action}？\n{label}\n{}\n\n请先退出程序及服务。配置数据不会回退。",
+        "{action}？\n{label}\n{}\n\n请先从菜单中退出原程序。仅关闭窗口不会退出。配置数据不会回退。",
         target.display()
     );
     if !confirm(&text)? {
@@ -125,6 +128,24 @@ fn confirm_target(
     };
     check(fingerprint(&target, None)? == f)?;
     Ok(Some((target, f, op)))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn wait_for_exit(
+    mut check_running: impl FnMut() -> Result<()>,
+    mut retry: impl FnMut() -> Result<bool>,
+) -> Result<bool> {
+    loop {
+        match check_running() {
+            Ok(()) => return Ok(true),
+            Err(err) if err.to_string() == "busy" => {
+                if !retry()? {
+                    return Ok(false);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 fn choose() -> Result<Option<&'static str>> {
@@ -163,6 +184,23 @@ fn choose() -> Result<Option<&'static str>> {
                 .arg(&app),
         )?;
     }
+    #[cfg(target_os = "macos")]
+    {
+        // No locks or staged files while the user is deciding. apply rechecks
+        // the original fingerprint and running state after the dialog.
+        let stable = channel == "stable";
+        let message = if stable {
+            "Serylane 或代理核心仍在运行。请从屏幕顶部菜单栏选择「退出 Serylane」，再点「重新检查」。仅关闭窗口不会退出。安装器不会替你断开连接。"
+        } else {
+            "独立预览版仍在运行。请先退出独立预览，再点「重新检查」。无需退出正式版。"
+        };
+        if !wait_for_exit(
+            || macos_activity::running(stable).map(|_| ()),
+            || Ok(dialog("retry", message).status()?.success()),
+        )? {
+            return Ok(None);
+        }
+    }
     Ok(Some(apply(&root.join(channel), &op, &target, Some(&f))?))
 }
 pub(super) fn run() {
@@ -170,7 +208,18 @@ pub(super) fn run() {
         Ok(None) => return,
         Ok(Some("restored")) => "已恢复上一个程序，配置数据已保留。",
         Ok(Some(_)) => "覆盖完成。请从原路径打开程序，回退时再次运行此安装器。",
-        Err(e) if e.to_string() == "busy" => "程序或服务仍在运行，请正常退出后重试。",
+        Err(e) if e.to_string() == "busy" => {
+            "程序或服务重新启动，安装已停止。请从菜单退出原程序，再运行安装器。"
+        }
+        Err(e) if e.to_string() == "helper" => {
+            "未能确认常驻 TUN 辅助服务与此安装包兼容。请在原程序设置中停用 TUN 辅助服务，退出程序后重试。请保留备份。"
+        }
+        Err(e) if e.to_string() == "inspection" => {
+            "未能核实程序运行状态。请退出原程序后重试，安装器不会停止服务。"
+        }
+        Err(e) if e.to_string() == "unknown" => {
+            "所选程序与支持的版本或架构不匹配。请选择原来安装的 Serylane，不要选择安装器或备份。"
+        }
         Err(_) => {
             "操作未完成。请检查安装包签名、原程序版本和架构、备份及目录写入权限。请保留备份。"
         }
@@ -240,6 +289,31 @@ mod tests {
             .is_err()
         );
         assert_eq!(fs::read(&preview).unwrap(), b"installed preview");
+    }
+
+    #[test]
+    fn retry_is_user_driven_and_only_possible_before_the_transaction() {
+        let mut checks = 0;
+        let mut clicks = 0;
+        let ready = wait_for_exit(
+            || {
+                checks += 1;
+                if checks < 3 {
+                    Err("busy".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                clicks += 1;
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(ready);
+        assert_eq!((checks, clicks), (3, 2));
+        assert!(!wait_for_exit(|| Err("busy".into()), || Ok(false)).unwrap());
+        assert!(wait_for_exit(|| Err("helper".into()), || panic!("unknown helper")).is_err());
     }
 
     #[test]

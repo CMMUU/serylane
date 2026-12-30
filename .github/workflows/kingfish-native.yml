@@ -100,7 +100,7 @@ jobs:
 
   distribution:
     needs: native
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'fa58c826144df0fd6ef8194ead89966843243024'
     strategy:
       fail-fast: false
       matrix:
@@ -184,7 +184,7 @@ jobs:
 
   sign:
     needs: distribution
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'fa58c826144df0fd6ef8194ead89966843243024'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -239,7 +239,7 @@ jobs:
 
   package:
     needs: sign
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'fa58c826144df0fd6ef8194ead89966843243024'
     strategy:
       fail-fast: false
       matrix:
@@ -312,7 +312,7 @@ jobs:
 
   catalog:
     needs: package
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'fa58c826144df0fd6ef8194ead89966843243024'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -345,7 +345,7 @@ jobs:
 
   acceptance:
     needs: catalog
-    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == '82b44b7de65d72ce6bb62ea3980abc8c3fabb379'
+    if: github.repository == 'CMMUU/serylane' && github.ref == 'refs/heads/dev/preview-native-formats' && github.actor == 'CMMUU' && github.event.before == 'fa58c826144df0fd6ef8194ead89966843243024'
     strategy:
       fail-fast: false
       matrix:

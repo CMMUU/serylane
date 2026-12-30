@@ -36,6 +36,29 @@ def check_apple(app, stable):
         subprocess.run(["bash", "src-gpui/verify-preview-macos.sh", app, "release"], check=True)
 
 
+def check_service_continuity(host, incoming):
+    # Preserve the resident launchd service only across the same signed host
+    # contract. A change requires a different, explicit migration.
+    definition = "Contents/Library/LaunchDaemons/com.cmmuu.mihomodesktop.tun-helper.plist"
+    require((host / definition).read_bytes() == (incoming / definition).read_bytes())
+
+    def identity(app, binary, prefixes):
+        path = app / "Contents/MacOS" / binary
+        report = subprocess.check_output(["codesign", "-d", "--verbose=4", "-r-", path],
+                                         stderr=subprocess.STDOUT, text=True)
+        results = []
+        for prefix in prefixes:
+            value, = (line[len(prefix):] for line in report.splitlines() if line.startswith(prefix))
+            require(value and value != "not set")
+            results.append(value)
+        return results
+
+    for binary, fields in [("serylane", ("designated => ", "TeamIdentifier=")),
+                           ("mihomo-tun-helper", ("Identifier=", "TeamIdentifier=", "CandidateCDHashFull sha256="))]:
+        require(identity(host, binary, fields) == identity(incoming, binary, fields))
+    print("PASS macOS registered service and host signing continuity", flush=True)
+
+
 def extract(root):
     packages = ROOT / "packages"
     check(packages)
@@ -265,6 +288,7 @@ def main(root):
                 subprocess.run(["ditto", "-x", "-k", asset, asset.parent], check=True)
                 previews.append(asset.parent / target_payload(False))
         old = old.parent / target_payload(True)
+        check_service_continuity(old, package / "stable" / target_payload(True))
     require(len(previews) == 2)
     if data.exists():
         require(not data.is_symlink() and all(p.name == "install-language" for p in data.iterdir()))

@@ -1,6 +1,8 @@
 //! A manual installer. No network, user-data location or runtime key override.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod gui;
+#[cfg(target_os = "macos")]
+mod macos_activity;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
@@ -132,10 +134,17 @@ fn fingerprint(p: &Path, copy: Option<&Path>) -> Result<Fingerprint> {
 }
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
+    run_capture(cmd, false)
+}
+fn run_capture(cmd: &mut Command, with_stderr: bool) -> Result<Vec<u8>> {
     let mut file = tempfile::tempfile()?;
     let mut child = cmd
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(if with_stderr {
+            Stdio::from(file.try_clone()?)
+        } else {
+            Stdio::null()
+        })
         .stdout(file.try_clone()?)
         .spawn()?;
     let start = Instant::now();
@@ -156,6 +165,7 @@ fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     file.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
+#[cfg(not(target_os = "macos"))]
 fn idle(stable: bool) -> Result<()> {
     #[cfg(target_os = "linux")]
     let names = {
@@ -177,11 +187,6 @@ fn idle(stable: bool) -> Result<()> {
         }
         names
     };
-    #[cfg(target_os = "macos")]
-    let names = String::from_utf8_lossy(&output(Command::new("/bin/ps").args(["-axo", "comm="]))?)
-        .lines()
-        .map(|s| s.trim().rsplit('/').next().unwrap_or("").to_owned())
-        .collect::<Vec<_>>();
     #[cfg(windows)]
     let names = {
         let tasklist = std::path::PathBuf::from(env::var_os("SystemRoot").ok_or("system")?)
@@ -411,10 +416,22 @@ fn apply(
         "previous.exe"
     });
     let has_backup = regular(&backup)?.is_some();
+    #[cfg(target_os = "macos")]
+    let incoming = root.join(payload);
+    #[cfg(target_os = "macos")]
+    let mut ensure_idle = macos_activity::guard(
+        stable,
+        &target,
+        &backup,
+        &incoming,
+        restore || (has_backup && regular(&target)?.is_some()),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let ensure_idle = || idle(stable);
     if has_backup {
         check(m.old.contains(&fingerprint(&backup, None)?))?;
         if regular(&target)?.is_none() {
-            idle(stable)?;
+            ensure_idle()?;
             rename(&backup, &target)?;
             if restore {
                 return Ok("restored");
@@ -423,7 +440,7 @@ fn apply(
     }
     let current = fingerprint(&target, None)?;
     check(confirmed.is_none_or(|f| f == &current))?;
-    idle(stable)?;
+    ensure_idle()?;
     if restore {
         check(has_backup && current == m.new)?;
         rollback(&target, &backup, &work)?;
@@ -433,7 +450,7 @@ fn apply(
     if current == m.new {
         if let Err(e) = probe(&target, stable) {
             if regular(&backup)?.is_some() {
-                idle(stable)?;
+                ensure_idle()?;
                 rollback(&target, &backup, &work)?;
             }
             return Err(e);
@@ -456,11 +473,11 @@ fn apply(
         )?;
     }
     check(fingerprint(&target, None)? == current)?;
-    idle(stable)?;
+    ensure_idle()?;
     let result = (|| -> Result<()> {
         rename(&target, &backup)?;
         check(fingerprint(&backup, None)? == current)?;
-        idle(stable)?;
+        ensure_idle()?;
         rename(&stage, &target)?;
         check(fingerprint(&target, None)? == m.new)?;
         probe(&target, stable)
@@ -486,6 +503,9 @@ fn main() {
                 match e.to_string().as_str() {
                     "busy" =>
                         "Target busy. Close the selected application and its services before retrying.",
+                    "helper" =>
+                        "Target busy. The registered TUN service could not be safely matched to both signed bundles.",
+                    "inspection" => "Cannot confirm application state. No service will be stopped.",
                     "usage" =>
                         "Usage: serylane-install stable|preview|restore-stable|restore-preview TARGET",
                     _ => "Installation stopped. Check the signed package, target and permissions.",
