@@ -1,6 +1,6 @@
 # Serylane 官网
 
-当前官网采用用户于 2026-11-12 选择的 **B / Precision Routes**：11 个语言版本、统一语言下拉、跟随系统的默认外观，以及可暂停的 SVG 分流动效。原生 HTML / CSS / JavaScript，无框架、第三方字体、动画依赖或分析脚本。Cloudflare Workers Static Assets 托管；由 `public/` 与 `content/` 生成 `.site/`，只上传该静态产物和公开发布查询 Worker，不上传桌面程序源码、用户配置或密钥。
+当前官网采用 **Fiber** 视觉系统。11 种语言共用同一页眉、语言菜单和外观选择，默认跟随系统。首页展示可暂停的光纤 S 和 Atlas 交互示例。原生 HTML、CSS、JavaScript，自托管字体及资源，无跟踪脚本或外部运行库。Cloudflare Workers Static Assets 仅发布由 `public/`、`content/` 和构建脚本生成的 `.site/` 及公开查询 Worker。
 
 **历史基线（2026-11-12）：已发布并完成线上验收。** 英文 <https://serylane.cmmuu.com/>，中文 <https://serylane.cmmuu.com/zh/>。分流光段周期为3.5秒（此前5秒），保持错峰、暂停和减少动态效果。[官网PR #36](https://github.com/CMMUU/serylane/pull/36) 经独立审查、官网检查和六平台回归后合并；[正式发布作业](https://github.com/CMMUU/serylane/actions/runs/43200982269)成功。首轮线上源码为76ed5cd737d7685f826a9f70e00e730e525309d8，Worker为305da7cc-8ea0-47a0-a743-a31dd617c0b6；17资源源码字节、真实404、六架构v0.7.39下载HEAD与8组真实浏览器验收均通过，没有下载安装包正文或操作用户客户端。后续纯文档记录同步不改变已验收网页/Worker代码；当前源码标记以 <https://serylane.cmmuu.com/build-info.json>为准。旧镜像可见性守卫另有故障，按既有契约独立保留，不改镜像、CI、DNS或下载来源。结果与限制见 [QA.md](QA.md)，授权范围见 [project-gate.md](project-gate.md)。
 
@@ -62,7 +62,8 @@ GitHub Actions 的 `Website checks and deployment` 对官网源码推送／PR �
 
 以下描述当前源码；是否已部署以线上 `build-info.json` 和实际六个下载入口的验收结果为准。页面主体为静态资源，只有 `/api/*` 与 `/download/*` 进入 Worker。无数据库、登录、分析脚本、代理探测或桌面接管。
 
-- 安装包和版本信息**仅使用下载中心**。官网主按钮、无 JavaScript 链接及文档均使用同源 `/download/{target}`，覆盖 Windows/macOS/Linux × x64/arm64。Mac 明确区分 Intel 与 Apple 芯片（M 系列）。
+- 正式安装包和最新正式版本信息**仅使用下载中心**。官网主按钮与六个同源 `/download/{target}` 链接覆盖 Windows/macOS/Linux × x64/arm64。Mac 明确区分 Intel 与 Apple 芯片（M 系列）。
+- 首页和下载区的「下载预览版」是固定的[项目页深链接](https://downloads.cmmuu.com/projects/serylane#preview)。仅用于已有安装的 Atlas 更新助手，首次安装请选正式版。下载中心维护已核对的独立 R2 清单及同版本备用链接。官网不内嵌桶名或版本，不向预览源发后台请求，正式版也不回退到预览版。
 - `GET /api/releases/latest` 每次从固定地址 `https://downloads.cmmuu.com/api/projects/serylane/releases/latest` 获取清单；不从其他发行站点重新解析、不读取旧缓存。要求 schemaVersion 1、项目 serylane、正式版本、60 秒内 checkedAt、完整六架构、准确文件名、正整数大小（最多 2 GiB）和 SHA-256。
 - `GET /download/{target}` 在重新获取清单后，对所选安装包进行 HEAD 校验：状态 200、大小匹配、非文本/JSON/HTML 类型、无重定向。只有校验成功才 302 到下载中心固定文件域 `https://files.cmmuu.com/releases/serylane/{version}/{filename}`。前端使用 `GET /api/download/{target}` 执行同一过程并显示结果，随后交给浏览器下载。
 - 下载中心协议保留内部 `channel: "hk"` 与可用性字段；页面统一称为“下载中心”。发布来源的 `source` 字段可以记录源码发行来源，但安装包的 channel 与 fileUrl 必须属于下载中心。拒绝备用渠道、其他主机、带凭据/参数/片段的 URL、错误版本和错误架构。
@@ -95,17 +96,17 @@ GitHub Actions 的 `Website checks and deployment` 对官网源码推送／PR �
 - 404 返回真实错误状态并使用 noindex；`.html`／`index.html` 别名由 Cloudflare 归一化到规范地址。无 JavaScript 下载失败页是英文优先并附中文说明，不改变 API JSON 或状态协议。
 - 严格 CSP 不变：浏览器仅允许同源发布查询与下载解析，不连接外部 API 或本地代理，不执行内联可执行脚本或第三方脚本；网站没有登录、上传、支付、分析或接管程序功能。
 - 唯一允许的浏览器持久化为 `serylane-theme`，值仅 `dark`、`light`、`system`；不存储语言、订阅、配置或用户数据，也不主动发送主题偏好。存储被拒绝时默认跟随系统，当前页仍可切换。静态安全检查扫描所有公共 JS，主题豁免仅限这一个键，下载脚本仍禁止存储。
-- 正文即时重新验证缓存，PNG 标志缓存一天；不对未带内容哈希的文件设置 immutable。
+- 正文即时重新验证缓存，`/assets/*`（含 S 标志、本地字体和插图）缓存一天；不对未带内容哈希的文件设置 immutable。
 - 可被抓取不等于已被 Google 收录。上线后仍需域名所有者在 Search Console 验证站点并提交 sitemap；不得声称已提交或保证排名。
 - 线上 robots 会叠加当前 Cloudflare 托管内容信号：普通搜索允许抓取，部分 AI 爬虫被阻止，项目 sitemap 仍保留。本次未修改这些区域级安全/爬虫设置。
 
 ## 设计与素材
 
-Precision Routes 使用午夜黑／冷白两套语义色板、钴蓝连线、精密分隔线与开放排版，不通过整页滤镜反色。右上角使用三个原生图标按钮直接选择深色（月亮）、浅色（太阳）与跟随系统（屏幕），不使用下拉框；11 语种首页和文档统一，404 使用同套外观按钮，`aria-pressed`标示当前偏好，原生Tab/Enter/Space可用。系统模式被选中时随系统调整实际色板，仍只标记系统按钮选中；保留外观记忆、首绘设置、焦点与存储拒绝降级。
+Fiber 使用深色和冷白两套语义色板，不通过整页滤镜反色。右上角外观菜单提供深色、浅色与跟随系统三项，`aria-pressed` 标示偏好，Tab、Enter、Space 与 Escape 可操作。系统外观变化不会覆盖明确的选择。
 
-首页以产品定位 → 能力边界 → 平台下载 → 关键问题组织内容，不再以版本修复历史作为营销主体。文档以当前操作先行，历史说明归档并保留锚点。
+首页从主要下载入口和交互示例，进入功能介绍、六种正式安装包及常见问题。文档保留原网址、章节锚点和移动端目录。
 
-分流图由实际 DOM 与 SVG/CSS 构建，不使用整张生成图充当网页。光段沿主干和启用示意分支流动，默认关闭的域名路由分支保留弱化虚线；旁注明**示意，非实时流量**。暂停按钮、`prefers-reduced-motion`、离屏与后台暂停均有效；没有逐帧 JavaScript 或真实代理/流量调用。装饰网格在图示容器内裁切，不通过隐藏整个页面横向溢出来掩盖布局问题。
+光纤 S 使用两张按主题择一加载的 WebP、SVG 路径和 CSS 动画。支持暂停、减少动态效果、离屏和后台暂停，避免逐帧 JavaScript 和全页横向裁切。Atlas 示例由 `scripts/atlas-demo.mjs` 和 `content/home/atlas.json` 生成本地化标记；`public/atlas.js` 仅操作内存中的演示状态。可切换节点、模拟连接、切换模式与放大查看，不获取或修改本机网络。禁用脚本后仍可使用静态下载和文档。
 
 `public/assets/serylane-mark.png` 是仓库 `assets/brand/serylane-icon.png` 经 Tauri 官方图标转换生成的 256×256 PNG；`public/favicon.png` 为同源 32×32 PNG。新品牌源图来自内置 image_gen 对批准标志的提取，完整来源及提示词见 `assets/品牌素材来源.md`。没有使用整张设计图充当网页，也没有把生成资产留在外部临时路径供生产依赖。
 

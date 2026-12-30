@@ -21,6 +21,9 @@ function meta(html, key, value) { return tags(html, 'meta').find(tag => tag[key]
 const routeOf = path => '/' + path.slice(root.length).replaceAll('\\', '/').replace(/index\.html$/, '').replace(/\.html$/, '');
 const retiredComments = /\bdata-(?:docs-comments|comments-[\w-]+)\b|\/docs-comments\.js\b|\/api\/docs\/(?:zh-hant\/)?comments\b|github\.com\/CMMUU\/serylane\/issues\/54\b/i;
 const files = await walk(root);
+assert.doesNotMatch(await readFile(join(root, 'atlas.js'), 'utf8'),
+  /\b(?:fetch|WebSocket|XMLHttpRequest|sendBeacon|localStorage|sessionStorage|__TAURI__)\b/,
+  'Atlas is an isolated illustration, not a network or desktop client');
 assert.ok(!files.includes(join(root, 'docs-comments.js')), 'No comment loader is shipped');
 const htmls = new Map();
 const titles = new Set();
@@ -100,7 +103,22 @@ for (const path of files.filter(path => path.endsWith('.html'))) {
   assert.equal(webpage.url, origin + route);
   assert.equal(webpage.inLanguage, lang);
   assert.ok(webpage.name === title || htmlAttr(webpage.name) === title, route + ': structured page title');
+  const marks = tags(html, 'img').filter(img => img.src === '/assets/serylane-mark.png');
+  assert.equal(marks.length, page === 'home' ? 3 : 1, route + ': one S mark for header, demo and footer as applicable');
+  assert.deepEqual(tags(html, 'button').map(button => button['data-theme-value']).filter(Boolean).sort(),
+    ['dark', 'light', 'system'], route + ': same appearance options');
   if (page === 'home') {
+    const preview = tags(html, 'a').filter(link => link['data-preview-link']);
+    assert.equal(preview.length, 2, route + ': hero and download section offer a preview');
+    for (const link of preview) {
+      assert.equal(link.href, 'https://downloads.cmmuu.com/projects/serylane#preview');
+      assert.equal(link.target, '_blank');
+      assert.equal(link.rel, 'noopener noreferrer');
+      assert.ok(!link['data-download-target'], route + ': preview must never enter stable recommendations');
+    }
+    assert.doesNotMatch(html, /\.r2\.dev|gpui-preview-|atlas\.png/i, route + ': no embedded package version, R2 bucket or retired mark');
+    assert.deepEqual(tags(html, 'button').map(button => button['data-scene']).filter(Boolean),
+      ['connected', 'switched', 'disconnected'], route + ': complete demo scenes');
     const app = nodes.find(node => node['@type'] === 'SoftwareApplication');
     assert.equal(app?.name, 'Serylane');
     assert.equal(app.license, 'https://github.com/CMMUU/serylane/blob/main/LICENSE');

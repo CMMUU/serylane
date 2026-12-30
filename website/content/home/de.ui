@@ -22,7 +22,7 @@ Animation anhalten
 Animation fortsetzen
 Bewegung reduziert
 Die neueste stabile Version wird geprüft…
-Neueste stabile Version: {version}. Beim Download wird die Version erneut geprüft.
+Aktuelle stabile Version: {version}
 Die neueste stabile Version ließ sich nicht bestätigen. Erneut prüfen oder auf Download klicken. Keine ältere Version wird ersatzweise geladen.
 Das neueste Paket für {target} wird im Downloadcenter geprüft…
 Download: Downloadcenter · {version} · {target}. Der Browser lädt mit seinen aktuellen Netzwerkeinstellungen herunter.

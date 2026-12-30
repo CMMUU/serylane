@@ -60,6 +60,8 @@
       // not a temporary offscreen/background optimization.
       button.setAttribute("aria-pressed", String(manuallyPaused || !!reduced?.matches));
       button.textContent = reduced?.matches ? labels.reduced : manuallyPaused ? labels.resume : labels.pause;
+      button.setAttribute("aria-label", button.textContent);
+      button.setAttribute("title", button.textContent);
     }
     button?.addEventListener("click", () => {
       if (reduced?.matches) return;

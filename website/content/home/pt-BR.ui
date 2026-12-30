@@ -22,7 +22,7 @@ Pausar animação
 Retomar animação
 Movimento reduzido
 Verificando a versão estável mais recente…
-Versão estável mais recente: {version}. A versão é conferida novamente ao baixar.
+Versão estável atual: {version}
 Não foi possível confirmar a versão estável mais recente. Tente verificar ou baixar novamente. Nenhuma versão antiga será usada no lugar.
 Verificando o pacote {target} mais recente na central de downloads…
 Download: central de downloads · {version} · {target}. O navegador baixa com as configurações de rede atuais.

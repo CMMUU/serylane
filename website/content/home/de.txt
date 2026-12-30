@@ -1,40 +1,21 @@
 Serylane — Open-Source-Desktop-Proxy auf Basis von Mihomo
 Ein Open-Source-Proxy für Windows, macOS und Linux. Abonnements, Knoten und Routing-Regeln verwalten sowie Verbindungen und Diagnosen prüfen.
-13	DESKTOP-PROXY MIT OFFENEM QUELLCODE
-14	Dein Netzwerk.
+14	Dein Netz.
 15	Deine Regeln.
-16	Importiere deine Konfiguration und wähle deine Routen.
-17	Behalte deine Verbindungen im Blick.
-18	Mit Mihomo, für deinen Desktop.
-19	Serylane herunterladen
-20	Auf GitHub ansehen
-25	Deine Konfiguration
-26	Manuelle Knotenwahl
-27	Regelbasiertes Routing
+16	Ein quelloffener Desktop-Proxy mit Mihomo.
+17	Abos verwalten, Knoten wechseln und Verbindungen nach Domain steuern.
+19	Stabile Version
+20	Vorschau laden
+25	Nur für Updates einer bestehenden Serylane-Installation.
 29	Standardmäßig aus
-30	Schema, kein Live-Datenverkehr
-32	01 / VOLLE KONTROLLE
-33	Du entscheidest.
-34	Die Details
-35	bleiben sichtbar.
-36	Ablauf ansehen
-38	VERWALTEN
-39	Kenne deine Konfiguration.
-40	Prüfe Verbrauch, Ablaufdatum und Aktualisierungsstatus deiner Abonnements.
-42	KONFIGURIEREN
-43	Setze klare Grenzen.
-44	Wähle deine Ausgänge. Aktiviere Domain-Routing nur bei Bedarf.
-46	BEOBACHTEN
-47	Prüfe jeden Schritt.
-48	Verfolge Verbindungen, Protokolle und einzelne Diagnoseergebnisse.
-49	Domain-Routing ist standardmäßig aus. Speichern und Anwenden sind getrennte Schritte.
-50	Technik und Lizenz
-51	Mihomo-Kern
-54	02 / FÜR DEINEN DESKTOP
-55	Wähle dein
-56	Betriebssystem.
-57	Das passende Paket.
-58	Ein Downloadcenter.
+30	Beispieldaten · kein Live-Traffic
+39	Abos verwalten
+40	Verbrauch, Laufzeit und Aktualisierungen auf einen Blick.
+43	Knoten wählen
+44	Latenzen vergleichen und den Ausgang für neue Verbindungen wählen.
+47	Fehler finden
+48	Regeln nachvollziehen und sehen, wo eine Verbindung scheitert.
+55	Serylane laden
 59	Download prüfen
 67	Apple-Chip (M-Serie)
 73	Beim Download wird die neueste stabile Version geprüft. Bei Bedarf erneut versuchen.
@@ -42,9 +23,7 @@ Ein Open-Source-Proxy für Windows, macOS und Linux. Abonnements, Knoten und Rou
 76	Jeder Paketlink prüft Version und Architektur im Downloadcenter. Die Links funktionieren auch ohne JavaScript.
 77	Alle Versionen und Prüfsummen
 78	Änderungsprotokoll
-79	03 / VOR DEM START
-80	Häufige
-81	Fragen.
+80	Häufige Fragen
 82	Sind Knoten oder Abonnements enthalten?
 83	Nein. Serylane ist ein Desktop-Client, kein Proxy-Dienst. Nutze ein eigenes Abonnement oder eine lokale Mihomo-Konfiguration.
 84	Aktiviert Serylane Routing oder Codex automatisch?
@@ -53,8 +32,6 @@ Ein Open-Source-Proxy für Windows, macOS und Linux. Abonnements, Knoten und Rou
 87	Gibt es TUN auf jeder Plattform?
 88	macOS TUN braucht einen vollständigen Installer mit Developer-ID-Signatur und Apple-Notarisierung. v0.7.45 behebt veraltete Helferregistrierungen. Windows TUN ist experimentell und erfordert Administratorrechte. Linux TUN ist nicht implementiert. Ein Knotenwechsel setzt unterbrochene Streams nicht fort.
 89	Plattformgrenzen
-90	Klar.
-91	Gezielt.
 92	Fußnavigation
 96	GPL-3.0-only · Unabhängig von Mihomo, Clash und OpenAI.
 97	Nutze eigene Knoten oder ein eigenes Abonnement.

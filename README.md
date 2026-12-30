@@ -6,7 +6,7 @@
 [![GPL-3.0-only license](https://img.shields.io/badge/license-GPL--3.0--only-0f766e?logo=gnu)](LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/CMMUU/serylane?label=stars&color=b45309)](https://github.com/CMMUU/serylane)
 
-[Website](https://serylane.cmmuu.com/) · [User guide](https://serylane.cmmuu.com/docs/guide/) · **[Download](https://downloads.cmmuu.com/projects/serylane)** · [Changelog](CHANGELOG.md)
+[Website](https://serylane.cmmuu.com/) · [User guide](https://serylane.cmmuu.com/docs/guide/) · **[Download](https://downloads.cmmuu.com/projects/serylane)** · [Atlas preview for existing installs](https://downloads.cmmuu.com/projects/serylane#preview) · [Changelog](CHANGELOG.md)
 
 **English**
 · [简体中文](website/content/guide/zh-Hans.md)
