@@ -245,6 +245,60 @@ class ReleaseGate(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check_started_state(seed, dict(restarted, **{key: value}), live)
 
+    def test_all_preview_histories_use_the_pristine_seed_before_host_start(self):
+        # Replay the actual orchestration without any platform installer or process.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            seed, data = root / "seed", root / "data"
+            seed.mkdir()
+            original = dict(cleanShutdown=True, updatedAt="2026-12-23T12:00:00Z", activeProfileId="one")
+            (seed / "state.json").write_text(json.dumps(original))
+            (seed / "settings.json").write_text(json.dumps(dict(theme="dark", manualOutbound="node")))
+            (seed / "user-rules.json").write_text("{}")
+            installed = {c: root / "prior" / c for c in ("stable", "preview")}
+            version = "0.1.3"
+            history = []
+
+            def upgrade(_, targets):
+                nonlocal version
+                self.assertEqual(targets, installed)
+                version = "0.1.4"
+                return "latest"
+
+            def restore(tool, targets):
+                nonlocal version
+                self.assertEqual((tool, targets, version), ("latest", installed, "0.1.4"))
+                version = "0.1.3"
+
+            def exercise(_, target, stable, other, location, wizard, prior=False):
+                self.assertEqual(location, data)
+                baseline = version if target in installed.values() else target.relative_to(root).parts[0]
+                history.append((stable, baseline))
+                if not stable:
+                    gate.check_data(data)
+                    return
+                state = data / "state.json"
+                previous = json.loads(state.read_bytes())
+                state.write_text(json.dumps(dict(original, cleanShutdown=False,
+                                                 updatedAt=f"2026-12-23T12:01:{len(history):02d}Z")))
+                gate.check_data(data, previous)
+
+            old = root / "v0.7.54" / "host"
+            previews = [root / label / "preview" for label in ("0.1.0", "0.1.1")]
+            with (patch.multiple(gate, ROOT=root, OS="linux", exercise=exercise,
+                                 extract=lambda _: (root, "wizard"), previous=lambda _: root / "0.1.2"),
+                  patch.multiple(gate.ci, data_directory=lambda: data, old_packages=lambda _: (old, previews)),
+                  patch.multiple(gate.predecessor, install_prior=lambda *_: ("prior", installed),
+                                 install_latest=upgrade, restore_latest=restore, restore_prior=lambda *_: None),
+                  patch.dict(gate.os.environ, QA_INSTALLER="test", GITHUB_SHA="test"),
+                  patch.object(gate, "print", create=True)):
+                gate.main(root)
+            self.assertEqual([s for s, _ in history], [False] * 5 + [True] * 4)
+            self.assertCountEqual([v for stable, v in history if not stable],
+                                  ["0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4"])
+            self.assertCountEqual([v for stable, v in history if stable],
+                                  ["v0.7.54", "0.1.2", "0.1.3", "0.1.4"])
+
     def test_preview_cannot_reuse_a_stable_startup_as_pristine_state(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(gate, "ROOT", Path(temp)):
             seed, data = Path(temp) / "seed", Path(temp) / "data"

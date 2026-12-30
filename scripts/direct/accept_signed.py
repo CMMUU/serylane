@@ -294,27 +294,32 @@ def main(root):
         require(not data.is_symlink() and all(p.name == "install-language" for p in data.iterdir()))
     shutil.copytree(ROOT / "seed", data, dirs_exist_ok=True)
     require((data / "settings.json").is_file() and (data / "user-rules.json").is_file())
+    # All five independent previews must leave the pristine data tree intact.
+    # Starting the host updates state.json, so finish them all before that.
+    seed = fingerprint(data)
     for preview in previews:
         exercise(package, preview, False, old, data, wizard)
     prior = previous(root)
     a = prior / "stable" / target_payload(True)
     b = prior / "preview" / target_payload(False)
-    # All four standalone baselines must leave the pristine seed untouched.
-    # Run the *real* 0.1.3 wizard first, so a pre-existing backup is present.
-    seed = fingerprint(data)
     previous_wizard, installed = predecessor.install_prior(root, prior)
     host, local = installed["stable"], installed["preview"]
     exercise(package, b, False, a, data, wizard, True)
     exercise(package, local, False, host, data, wizard, True)
     require(fingerprint(data) == seed)
-    exercise(package, old, True, previews[-1], data, wizard)
-    exercise(package, a, True, b, data, wizard, True)
-    exercise(package, host, True, local, data, wizard, True)
     latest_tool = predecessor.install_latest(root, installed)
     exercise(package, local, False, host, data, wizard, True)
+    require(fingerprint(data) == seed)
+
+    exercise(package, old, True, previews[-1], data, wizard)
+    exercise(package, a, True, b, data, wizard, True)
+    # Cover 0.1.4 first, then use its own backup to exercise the 0.1.3 host.
     exercise(package, host, True, local, data, wizard, True)
     saved = fingerprint(data)
     predecessor.restore_latest(latest_tool, installed)
+    require(fingerprint(data) == saved)
+    exercise(package, host, True, local, data, wizard, True)
+    saved = fingerprint(data)
     predecessor.restore_prior(previous_wizard, installed, prior)
     require(fingerprint(data) == saved)
     print("PASS signed distribution", NAME, os.environ["QA_INSTALLER"], os.environ["GITHUB_SHA"])
