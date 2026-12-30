@@ -96,8 +96,30 @@ pub(super) struct Controls {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Quick {
+    pub token: Uuid,
+    pub node: String,
+    pub latency: String,
+    pub ai: String,
+    pub can_test: bool,
+    pub can_scan: bool,
+    pub can_check: bool,
+    pub can_disable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Operation {
+    Test,
+    Scan,
+    Check,
+    Disable,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Action {
+    Quick(Operation, Uuid),
+    OpenAi(bool),
     SystemProxy(bool),
     Tun(bool),
     Route(RouteToken),
@@ -109,6 +131,16 @@ pub(super) enum Action {
     Quit,
 }
 
+pub(super) const NODE: isize = 15;
+pub(super) const LATENCY: isize = 16;
+pub(super) const AI: isize = 17;
+pub(super) const AI_ALT: isize = 18;
+const AI_INFO: isize = 19;
+pub(super) const AI_SCAN: isize = 20;
+pub(super) const AI_CHECK: isize = 21;
+pub(super) const AI_DETAILS: isize = 22;
+const AI_OPEN: isize = 23;
+pub(super) const AI_DISABLE: isize = 24;
 pub(super) const STATUS_ROW: isize = 1;
 pub(super) const TRAFFIC: isize = 2;
 pub(super) const SYSTEM: isize = 3;
@@ -133,6 +165,8 @@ struct Presented {
 
 struct MenuState {
     menu: Retained<NSMenu>,
+    quick: RefCell<Quick>,
+    ai_menu: Retained<NSMenu>,
     route_menu: Retained<NSMenu>,
     traffic: Retained<NSTextField>,
     controls: RefCell<Controls>,
@@ -184,10 +218,23 @@ define_class!(
             let view = state.controls.borrow();
             let shown = state.presented.get();
             let action = match sender.tag() {
+                AI_OPEN => Action::OpenAi(false),
+                AI_DETAILS => Action::OpenAi(true),
                 OPEN => Action::OpenWindow,
                 QUIT => Action::Quit,
                 ROUTE_SETTINGS => Action::OpenRoute,
                 _ if state.queued.get().is_some() || view.busy.is_some() => return,
+                LATENCY | AI_SCAN | AI_ALT | AI_CHECK | AI_DISABLE => {
+                    let q = state.quick.borrow();
+                    let op = match sender.tag() {
+                        LATENCY if q.can_test => Operation::Test,
+                        AI_SCAN | AI_ALT if q.can_scan => Operation::Scan,
+                        AI_CHECK if q.can_check => Operation::Check,
+                        AI_DISABLE if q.can_disable => Operation::Disable,
+                        _ => return,
+                    };
+                    Action::Quick(op, q.token)
+                }
                 SYSTEM if view.can_switch && shown.system_proxy == view.system_proxy =>
                     Action::SystemProxy(!shown.system_proxy),
                 TUN if view.can_switch && view.tun_supported && shown.tun == view.tun =>
@@ -209,7 +256,7 @@ define_class!(
                 id: Uuid::new_v4(),
             };
             drop(view);
-            if !matches!(action, Action::OpenWindow | Action::OpenRoute | Action::Quit) {
+            if !matches!(action, Action::Quick(..) | Action::OpenAi(_) | Action::OpenWindow | Action::OpenRoute | Action::Quit) {
                 state.queued.set(Some(command.id));
                 render(self, false);
             }
@@ -258,6 +305,8 @@ fn populate(target: &Target) {
     submenu.setAutoenablesItems(false);
     add_row(target, menu, STATUS_ROW, "", false);
     add_row(target, menu, TRAFFIC, "", false);
+    add_row(target, menu, NODE, "", false);
+    add_row(target, menu, LATENCY, "", true);
     menu.addItem(&NSMenuItem::separatorItem(target.mtm()));
     add_row(target, menu, SYSTEM, "系统代理", true);
     add_row(target, menu, TUN, "TUN 模式", true);
@@ -267,6 +316,21 @@ fn populate(target: &Target) {
     submenu.addItem(&NSMenuItem::separatorItem(target.mtm()));
     add_row(target, submenu, ROUTE_SETTINGS, "打开路由设置…", true);
     row(menu, ROUTE).setSubmenu(Some(submenu));
+    let ai = &state.ai_menu;
+    ai.setAutoenablesItems(false);
+    add_row(target, menu, AI, "AI 代理", false);
+    row(menu, AI).setSubmenu(Some(ai));
+    add_row(target, menu, AI_ALT, "重新筛选节点", true);
+    let alternate = row(menu, AI_ALT);
+    alternate.setKeyEquivalentModifierMask(objc2_app_kit::NSEventModifierFlags::Option);
+    alternate.setAlternate(true);
+    add_row(target, ai, AI_INFO, "", false);
+    add_row(target, ai, AI_SCAN, "重新筛选节点", true);
+    add_row(target, ai, AI_CHECK, "立即健康检查", true);
+    add_row(target, ai, AI_DETAILS, "节点详情", true);
+    add_row(target, ai, AI_OPEN, "打开 AI 代理…", true);
+    ai.addItem(&NSMenuItem::separatorItem(target.mtm()));
+    add_row(target, ai, AI_DISABLE, "停用 OpenAI 自动灾备", true);
     menu.addItem(&NSMenuItem::separatorItem(target.mtm()));
     add_row(target, menu, REFRESH, "刷新状态", true);
     add_row(target, menu, START, "启动代理", true);
@@ -348,6 +412,51 @@ fn render(target: &Target, update_presented: bool) {
     }
     refresh_traffic(target);
 
+    let q = state.quick.borrow().clone();
+    let ai = &state.ai_menu;
+    ai.setUserInterfaceLayoutDirection(direction);
+    row(menu, AI).setEnabled(true);
+    title(
+        &row(menu, NODE),
+        if q.node.is_empty() {
+            "当前节点 · —"
+        } else {
+            &q.node
+        },
+    );
+    title(
+        &row(menu, LATENCY),
+        if q.latency.is_empty() {
+            "延迟 · —"
+        } else {
+            &q.latency
+        },
+    );
+    title(
+        &row(ai, AI_INFO),
+        if q.ai.is_empty() {
+            "正在读取…"
+        } else {
+            &q.ai
+        },
+    );
+    for (owner, tag, label) in [
+        (menu, AI, "AI 代理"),
+        (menu, AI_ALT, "重新筛选节点"),
+        (ai, AI_SCAN, "重新筛选节点"),
+        (ai, AI_CHECK, "立即健康检查"),
+        (ai, AI_DETAILS, "节点详情"),
+        (ai, AI_OPEN, "打开 AI 代理…"),
+        (ai, AI_DISABLE, "停用 OpenAI 自动灾备"),
+    ] {
+        title(&row(owner, tag), label);
+    }
+    row(menu, LATENCY).setEnabled(!busy && q.can_test);
+    row(menu, AI_ALT).setEnabled(!busy && q.can_scan);
+    row(ai, AI_SCAN).setEnabled(!busy && q.can_scan);
+    row(ai, AI_CHECK).setEnabled(!busy && q.can_check);
+    row(ai, AI_DISABLE).setEnabled(!busy && q.can_disable);
+    row(ai, AI_DETAILS).setEnabled(q.can_disable || q.can_check);
     let system = row(menu, SYSTEM);
     checked(&system, view.system_proxy);
     system.setEnabled(!busy && view.can_switch && shown.system_proxy == view.system_proxy);
@@ -529,6 +638,8 @@ pub(super) fn install(
     button.setAlphaValue(initial_opacity);
     let state = MenuState {
         menu: NSMenu::new(mtm),
+        quick: RefCell::default(),
+        ai_menu: NSMenu::new(mtm),
         route_menu: NSMenu::new(mtm),
         traffic: NSTextField::labelWithString(
             &NSString::from_str(if traffic_enabled {
@@ -641,6 +752,16 @@ pub(super) fn is_visible() -> bool {
     MENU_VISIBLE.load(Ordering::Acquire)
 }
 
+pub(super) fn update_quick(_: MainThreadMarker, quick: Quick) {
+    let target = STATUS.with_borrow(|owned| owned.as_ref().map(|s| s.target.clone()));
+    if let Some(target) = target {
+        if *target.ivars().quick.borrow() != quick {
+            target.ivars().quick.replace(quick);
+            render(&target, false);
+        }
+    }
+}
+
 pub(super) fn update_controls(_: MainThreadMarker, view: Controls) {
     let target = STATUS.with_borrow(|owned| owned.as_ref().map(|s| s.target.clone()));
     if let Some(target) = target {
@@ -737,6 +858,7 @@ mod process {
     #[derive(Clone, Default, Serialize, Deserialize)]
     struct Snapshot {
         locale: String,
+        quick: super::Quick,
         controls: Controls,
         traffic: Traffic,
         rejection: Option<Rejection>,
@@ -796,6 +918,14 @@ mod process {
             let mut state = self.shared.state.lock().expect("status menu relay");
             if controls.serial > state.snapshot.controls.serial {
                 state.snapshot.controls = controls;
+                state.notify();
+            }
+        }
+
+        pub(crate) fn set_quick(&self, quick: super::Quick) {
+            let mut state = self.shared.state.lock().expect("status menu relay");
+            if state.snapshot.quick != quick {
+                state.snapshot.quick = quick;
                 state.notify();
             }
         }
@@ -1047,6 +1177,7 @@ mod process {
             super::refresh_locale(mtm);
         }
         update_controls(mtm, frame.controls);
+        super::update_quick(mtm, frame.quick);
         if *traffic != Some(frame.traffic) {
             *traffic = Some(frame.traffic);
             paint_traffic(mtm, frame.traffic);
