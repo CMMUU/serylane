@@ -98,9 +98,11 @@ export async function verifyDownloads(fetcher = request) {
     assert.equal(response.status, 302, `Center download not verified: ${target}`);
     assert.match(response.headers.get('cache-control') ?? '', /no-store/);
     assert.equal(response.headers.get('x-serylane-version'), release.version, 'Release changed during verification; rerun');
-    assert.equal(response.headers.get('x-serylane-channel'), 'hk', 'Alternate download source rejected');
+    const channel = response.headers.get('x-serylane-channel');
+    assert.ok(channel === 'hk' || channel === 'r2', 'Alternate download source rejected');
+    const storage = channel === 'r2' ? 'https://dl.cmmuu.com/serylane/stable' : archive;
     assert.equal(response.headers.get('x-serylane-resolver'), 'download-center');
-    assert.equal(response.headers.get('location'), `${archive}/${release.version}/${asset.filename}`,
+    assert.equal(response.headers.get('location'), `${storage}/${release.version}/${asset.filename}`,
       `Version/architecture identity differs: ${target}`);
   }
   for (const channel of ['github', 'gitee']) {

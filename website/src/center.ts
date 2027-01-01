@@ -4,7 +4,7 @@ export const CENTER = 'https://downloads.cmmuu.com';
 export const CENTER_API = `${CENTER}/api/projects/serylane/releases/latest`;
 export const CENTER_PROJECT = `${CENTER}/projects/serylane`;
 type CenterAsset = Asset & { fileUrl: string; channel: 'hk'; hkAvailable: boolean; domesticAvailable: boolean; giteeAvailable: false };
-type CenterCatalog = { version: string; checkedAt: string; assets: Record<Target, CenterAsset> };
+export type CenterCatalog = { version: string; checkedAt: string; assets: Record<Target, CenterAsset> };
 function ensure(v: unknown): asserts v { if (!v) throw new ReleaseError('CENTER_METADATA_INVALID'); }
 function record(v: unknown): Record<string, unknown> { ensure(v && typeof v === 'object' && !Array.isArray(v)); return v as Record<string, unknown>; }
 export async function centerCatalog(fetcher: Fetcher): Promise<CenterCatalog> {

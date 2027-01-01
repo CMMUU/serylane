@@ -140,6 +140,20 @@ test('download verification covers six center-only routes and rejects retired ov
   assert.equal(calls.length, 8);
   assert.equal(calls.filter(c => !new URL(c.url).search).length, 6);
   assert.ok(calls.every(c => c.method === 'HEAD'));
+  const mirrored = async (url, init) => {
+    const response = await fetcher(url, init);
+    if (response.status === 302) {
+      response.headers.set('x-serylane-channel','r2');
+      response.headers.set('location',response.headers.get('location').replace('files.cmmuu.com/releases/serylane','dl.cmmuu.com/serylane/stable'));
+    }
+    return response;
+  };
+  await verifyDownloads(mirrored);
+  await assert.rejects(verifyDownloads(async (url, init) => {
+    const response = await mirrored(url, init);
+    if (response.status === 302) response.headers.set('location',response.headers.get('location').replace('/stable/','/preview/'));
+    return response;
+  }));
   for (const bad of ['version', 'architecture', 'host', 'query', 'channel', 'fallback', 'override']) {
     await assert.rejects(verifyDownloads(async (url, init) => {
       const response = await fetcher(url, init);

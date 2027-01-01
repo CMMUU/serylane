@@ -90,13 +90,15 @@
         const reply = await fetch(`/api/download/${target}`, { cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(20000) });
         if (!reply.ok) throw new Error("Unavailable");
         const data = await reply.json();
-        if (data?.channel !== "hk" || typeof data.version !== "string" || !versionPattern.test(data.version)) throw new Error("Invalid release");
+        if ((data?.channel !== "hk" && data?.channel !== "r2") || typeof data.version !== "string" || !versionPattern.test(data.version)) throw new Error("Invalid release");
         const [major, minor, patch] = data.version.slice(1).split(".").map(Number);
         const brand = major === 0 && (minor < 7 || (minor === 7 && patch < 7)) ? "RouteDeck" : "Serylane";
-        const expected = `https://files.cmmuu.com/releases/serylane/${data.version}/${brand}_${data.version.slice(1)}_${suffixes[target]}`;
+        const mirror = data.channel === "r2";
+        const origin = mirror ? "https://dl.cmmuu.com/serylane/stable" : "https://files.cmmuu.com/releases/serylane";
+        const expected = `${origin}/${data.version}/${brand}_${data.version.slice(1)}_${suffixes[target]}`;
         // Exact identity rejects alternate hosts, credentials, queries, fragments, versions and architectures.
         if (data.url !== expected) throw new Error("Invalid download");
-        if (progress) progress.textContent = copy.started(data.version, target);
+        if (progress) progress.textContent = copy.started(data.version, target) + (mirror ? " · dl.cmmuu.com" : " · files.cmmuu.com");
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         window.location.assign(expected);
       } catch {

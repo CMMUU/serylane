@@ -256,9 +256,24 @@ for (const [path, language] of [['../public/index.html', 'en'], ['../public/zh/i
     assert.equal(downloadView.page.activeElement, null);
   }
 
+  for (const target of targets) {
+    const current = download(target, 'v9.2.3');
+    current.channel = 'r2';
+    current.url = current.url.replace('files.cmmuu.com/releases/serylane', 'dl.cmmuu.com/serylane/stable');
+    const view = createPage(source, undefined, async () => success(current));
+    await flush();
+    view.link(target).dispatch('click');
+    await flush();
+    assert.deepEqual(view.page.navigations, [current.url]);
+    assert.match(view.query('#download-progress').textContent, /dl\.cmmuu\.com/);
+  }
+
   const valid = download('windows-x64');
   const invalid = [
-    { channel: 'github' }, { channel: 'gitee' }, { channel: undefined },
+    { channel: 'github' }, { channel: 'gitee' }, { channel: undefined }, { channel: 'r2' },
+    ...['dl.cmmuu.com/serylane/preview', 'dl.cmmuu.com.evil.example/serylane/stable',
+      'user@dl.cmmuu.com/serylane/stable'].map(origin => ({ channel:'r2',url:valid.url.replace('files.cmmuu.com/releases/serylane',origin) })),
+    { url: valid.url.replace('files.cmmuu.com/releases/serylane', 'dl.cmmuu.com/serylane/stable') },
     { url: 'https://github.com/CMMUU/serylane/releases/download/v9.2.1/package.exe' },
     { url: 'https://gitee.com/CMMUU/serylane/releases/download/v9.2.1/package.exe' },
     { url: valid.url + '?fallback=github' }, { url: valid.url + '#fragment' },

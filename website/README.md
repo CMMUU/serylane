@@ -65,11 +65,12 @@ GitHub Actions 的 `Website checks and deployment` 对官网源码推送／PR �
 - 正式安装包和最新正式版本信息**仅使用下载中心**。官网主按钮与六个同源 `/download/{target}` 链接覆盖 Windows/macOS/Linux × x64/arm64。Mac 明确区分 Intel 与 Apple 芯片（M 系列）。
 - 首页和下载区的「下载预览版」是固定的[项目页深链接](https://downloads.cmmuu.com/projects/serylane#preview)。仅用于已有安装的 Atlas 更新助手，首次安装请选正式版。下载中心维护已核对的独立 R2 清单及同版本备用链接。官网不内嵌桶名或版本，不向预览源发后台请求，正式版也不回退到预览版。
 - `GET /api/releases/latest` 每次从固定地址 `https://downloads.cmmuu.com/api/projects/serylane/releases/latest` 获取清单；不从其他发行站点重新解析、不读取旧缓存。要求 schemaVersion 1、项目 serylane、正式版本、60 秒内 checkedAt、完整六架构、准确文件名、正整数大小（最多 2 GiB）和 SHA-256。
-- `GET /download/{target}` 在重新获取清单后，对所选安装包进行 HEAD 校验：状态 200、大小匹配、非文本/JSON/HTML 类型、无重定向。只有校验成功才 302 到下载中心固定文件域 `https://files.cmmuu.com/releases/serylane/{version}/{filename}`。前端使用 `GET /api/download/{target}` 执行同一过程并显示结果，随后交给浏览器下载。
-- 下载中心协议保留内部 `channel: "hk"` 与可用性字段；页面统一称为“下载中心”。发布来源的 `source` 字段可以记录源码发行来源，但安装包的 channel 与 fileUrl 必须属于下载中心。拒绝备用渠道、其他主机、带凭据/参数/片段的 URL、错误版本和错误架构。
+- `GET /download/{target}` 和 `GET /api/download/{target}` 使用同一解析器。对照下载中心 `/assets/serylane-r2-{version}.json` 中六个正式包的文件名、字节数、SHA-256 与对象 ETag。完整匹配后才 HEAD 核对 `https://dl.cmmuu.com/serylane/stable/{version}/{filename}` 的长度、附件名、类型、ETag 和响应状态。前者 302，后者返回 JSON。页面显示实际文件域名。
+- 回执由下载中心完成全文件 SHA-256 与断点读取核验后发布，不能指定 URL。该版本没有回执、回执异常或加速源不可用时，重新 HEAD 核验同版本同架构归档 `https://files.cmmuu.com/releases/serylane/{version}/{filename}`，绝不取另一个 latest。`/api/releases/latest`、桌面更新清单和签名不变。
+- 最新正式元数据中的 `channel` 和 `fileUrl` 保留下载中心归档身份。实际传输仅接受 `r2` 和 `hk` 对应的固定地址，拒绝外部主机、参数、片段、用户信息、错误版本或架构。
 - 旧 `?channel=github`、`?channel=gitee` 及其他查询参数返回 400，不进行上游请求。未知目标返回 404，非 GET/HEAD 返回 405；HEAD 响应没有正文。
-- 中心查询或文件校验失败返回 503 和 `Retry-After: 30`，页面只提示稍后重试。没有渠道切换、旧版本回退或备用下载入口。所有动态响应均为 `no-store`，每次点击重新核对，长期开着的页面不会固定旧包。
-- 元数据最多 256 KiB，查询超时 8 秒，文件 HEAD 超时 5 秒。仅访问固定中心 API 和精确不可变文件 URL，禁止跟随重定向。日志仅包含固定内部诊断代码，不包含访问者数据、上游正文或凭据。
+- 中心查询失败或两个同版本来源均未通过验证时返回 503 和 `Retry-After: 30`，提示重试。所有动态响应均为 `no-store`，每次点击重新核对。
+- 最新元数据最多 256 KiB，查询超时 8 秒；镜像回执最多 8 KiB，含镜像 HEAD 共用 3.2 秒；原归档 HEAD 超时 5 秒。禁止跟随上游重定向。日志仅含内部诊断代码，不含访问者数据、上游正文或凭据。
 - 清单中的摘要与包身份来自下载中心已核验的发行契约；网站不重新下载完整包计算哈希。发布同步负责逐包哈希验证，客户端更新仍独立验签、核对大小和 SHA-256。浏览器开始传输后，官网不能保证持续连通或接管续传。
 - “最新”指下载中心本次返回且通过全部校验的正式发行版。源码提交不等于安装包发布；其他仓库有新版本但中心未就绪时不绕开中心。
 
